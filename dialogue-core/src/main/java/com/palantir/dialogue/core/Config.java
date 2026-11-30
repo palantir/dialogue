@@ -39,7 +39,7 @@ import org.immutables.value.Value;
 @Value.Immutable
 interface Config {
 
-    Duration DEFAULT_QUEUE_TIMEOUT = Duration.ofHours(3);
+    Duration DEFAULT_QUEUE_TIMEOUT = Duration.ofHours(8);
 
     String channelName();
 

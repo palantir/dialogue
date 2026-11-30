@@ -229,7 +229,7 @@ Configure it in code via `withQueueTimeout(Duration)` on the client factory, or 
 of `ServiceConfiguration`. When both are set, the per-service
 `queue-timeout` wins; the code-supplied value is used only when the service-configuration field is absent.
 
-The default queue timeout is 3 hours. This is deliberately long: it only fails requests that are stuck behind a
+The default queue timeout is 8 hours. This is deliberately long: it only fails requests that are stuck behind a
 dependency that has been unavailable for hours, rather than letting them wait indefinitely. Choosing a different value
 trades tolerance of bursts for faster failure:
 
