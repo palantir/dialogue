@@ -653,11 +653,13 @@ final class SimulationTest {
                 .toArray(SimulationServer[]::new));
 
         st = strategy;
+        // Requests in this scenario legitimately queue for days, so the queue timeout must outlast abortAfter.
+        Duration queueTimeout = Duration.ofDays(365);
         result = Benchmark.builder()
                 .simulation(simulation)
                 .requestsPerSecond(totalRateLimit)
                 .sendUntil(Duration.ofMinutes(25_000))
-                .clients(numClients, _i -> strategy.getChannel(simulation, servers))
+                .clients(numClients, _i -> strategy.getChannelWithQueueTimeout(simulation, servers, queueTimeout))
                 .abortAfter(Duration.ofHours(1_000))
                 .run();
     }

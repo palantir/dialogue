@@ -28,6 +28,7 @@ import java.nio.file.Paths;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -45,17 +46,23 @@ public enum Strategy {
     }
 
     public Channel getChannel(Simulation simulation, Supplier<Map<String, SimulationServer>> servers) {
-        return refreshingChannel(simulation, servers, false);
+        return refreshingChannel(simulation, servers, false, Optional.empty());
     }
 
     Channel getChannel(
             Simulation simulation, Supplier<Map<String, SimulationServer>> servers, boolean exponentialRampEnabled) {
-        return refreshingChannel(simulation, servers, exponentialRampEnabled);
+        return refreshingChannel(simulation, servers, exponentialRampEnabled, Optional.empty());
+    }
+
+    Channel getChannelWithQueueTimeout(
+            Simulation simulation, Supplier<Map<String, SimulationServer>> servers, Duration queueTimeout) {
+        return refreshingChannel(simulation, servers, false, Optional.of(queueTimeout));
     }
 
     public Supplier<Channel> getSticky2NonReloading(Simulation simulation, Map<String, SimulationServer> servers) {
         Preconditions.checkArgument(servers.size() == 1, "Only one server supported");
-        return dialogueChannelWithDefaults(simulation, servers, false).stickyChannels();
+        return dialogueChannelWithDefaults(simulation, servers, false, Optional.empty())
+                .stickyChannels();
     }
 
     private static void concurrencyLimiter(ClientConfiguration.Builder configBuilder) {
@@ -76,18 +83,26 @@ public enum Strategy {
     }
 
     private Channel refreshingChannel(
-            Simulation sim, Supplier<Map<String, SimulationServer>> channelSupplier, boolean exponentialRampEnabled) {
+            Simulation sim,
+            Supplier<Map<String, SimulationServer>> channelSupplier,
+            boolean exponentialRampEnabled,
+            Optional<Duration> queueTimeout) {
         return RefreshingChannelFactory.RefreshingChannel.create(
-                channelSupplier, channels -> dialogueChannelWithDefaults(sim, channels, exponentialRampEnabled));
+                channelSupplier,
+                channels -> dialogueChannelWithDefaults(sim, channels, exponentialRampEnabled, queueTimeout));
     }
 
     private DialogueChannel dialogueChannelWithDefaults(
-            Simulation sim, Map<String, SimulationServer> channelSupplier, boolean exponentialRampEnabled) {
+            Simulation sim,
+            Map<String, SimulationServer> channelSupplier,
+            boolean exponentialRampEnabled,
+            Optional<Duration> queueTimeout) {
         ClientConfiguration.Builder confBuilder = ClientConfiguration.builder()
                 .uris(channelSupplier.keySet())
                 .from(STUB_CONFIG)
                 .taggedMetricRegistry(sim.taggedMetrics());
         applyConfig.accept(confBuilder);
+        queueTimeout.ifPresent(confBuilder::queueTimeout);
         return DialogueChannel.builder()
                 .channelName(SimulationUtils.CHANNEL_NAME)
                 .clientConfiguration(confBuilder.build())
