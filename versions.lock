@@ -44,13 +44,13 @@ com.palantir.conjure.java.api:service-config:2.83.0 (2 constraints: 5d191ddd)
 
 com.palantir.conjure.java.api:ssl-config:2.83.0 (4 constraints: 083fa5a0)
 
-com.palantir.conjure.java.runtime:client-config:8.50.0 (1 constraints: 3f05633b)
+com.palantir.conjure.java.runtime:client-config:8.51.0 (1 constraints: 4005663b)
 
-com.palantir.conjure.java.runtime:conjure-java-jackson-optimizations:8.50.0 (1 constraints: 831cc4a4)
+com.palantir.conjure.java.runtime:conjure-java-jackson-optimizations:8.51.0 (1 constraints: 841cc7a4)
 
-com.palantir.conjure.java.runtime:conjure-java-jackson-serialization:8.50.0 (2 constraints: 6616170f)
+com.palantir.conjure.java.runtime:conjure-java-jackson-serialization:8.51.0 (2 constraints: 67164b0f)
 
-com.palantir.conjure.java.runtime:keystores:8.50.0 (2 constraints: 5d193bdd)
+com.palantir.conjure.java.runtime:keystores:8.51.0 (2 constraints: 5f197add)
 
 com.palantir.deadlines:deadlines:0.31.0 (1 constraints: 36052e3b)
 
@@ -62,15 +62,15 @@ com.palantir.refreshable:refreshable:2.20.0 (2 constraints: 4b19dada)
 
 com.palantir.ri:resource-identifier:2.27.0 (2 constraints: 5e15fbda)
 
-com.palantir.safe-logging:logger:3.22.0 (13 constraints: b8d29a16)
+com.palantir.safe-logging:logger:3.22.0 (13 constraints: bbd2661b)
 
 com.palantir.safe-logging:logger-slf4j:3.22.0 (1 constraints: 320e9150)
 
 com.palantir.safe-logging:logger-spi:3.22.0 (2 constraints: 731e78b0)
 
-com.palantir.safe-logging:preconditions:3.22.0 (20 constraints: fa44c114)
+com.palantir.safe-logging:preconditions:3.22.0 (20 constraints: fd444c1b)
 
-com.palantir.safe-logging:safe-logging:3.22.0 (19 constraints: 59363b1c)
+com.palantir.safe-logging:safe-logging:3.22.0 (19 constraints: 5c36de22)
 
 com.palantir.safethreadlocalrandom:safe-thread-local-random:0.16.0 (1 constraints: 3905353b)
 
@@ -90,7 +90,7 @@ com.palantir.tritium:tritium-ids:0.145.0 (1 constraints: fe0f9aa6)
 
 com.palantir.tritium:tritium-metrics:0.145.0 (3 constraints: 9824dd0a)
 
-com.palantir.tritium:tritium-registry:0.145.0 (6 constraints: 93687263)
+com.palantir.tritium:tritium-registry:0.145.0 (6 constraints: 97684466)
 
 com.squareup:javapoet:1.13.0 (1 constraints: f50b65f7)
 
