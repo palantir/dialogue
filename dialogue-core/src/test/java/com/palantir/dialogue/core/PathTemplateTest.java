@@ -26,6 +26,7 @@ import com.google.common.collect.ListMultimap;
 import com.palantir.dialogue.PathTemplate;
 import com.palantir.dialogue.PathTemplate.Segment;
 import com.palantir.logsafe.SafeLoggable;
+import com.palantir.logsafe.exceptions.SafeIllegalStateException;
 import com.palantir.logsafe.exceptions.SafeNullPointerException;
 import com.palantir.logsafe.exceptions.SafeUncheckedIoException;
 import java.io.IOException;
@@ -85,6 +86,19 @@ public final class PathTemplateTest {
                 .build();
         assertThat(fill(template, B_C)).isEqualTo("/a/B.C");
         assertThat(fill(template, ImmutableListMultimap.copyOf(B_C.entrySet()))).isEqualTo("/a/B.C");
+    }
+
+    @Test
+    public void testCompositeSegmentRequiresExactlyOneValue() {
+        PathTemplate template = PathTemplate.builder()
+                .composite(Segment.variable("a"), Segment.fixed("."), Segment.variable("b"))
+                .build();
+        assertThatThrownBy(() -> fill(template, ImmutableListMultimap.of("a", "A")))
+                .isInstanceOf(SafeIllegalStateException.class)
+                .hasMessage("Composite segment variables require exactly one value: {variable=b, size=0}");
+        assertThatThrownBy(() -> fill(template, ImmutableListMultimap.of("a", "A", "b", "B1", "b", "B2")))
+                .isInstanceOf(SafeIllegalStateException.class)
+                .hasMessage("Composite segment variables require exactly one value: {variable=b, size=2}");
     }
 
     @Test

@@ -18,7 +18,6 @@ package com.palantir.dialogue;
 
 import com.google.common.base.Verify;
 import com.google.common.collect.ImmutableList;
-import com.google.common.collect.Iterables;
 import com.google.common.collect.ListMultimap;
 import com.google.common.collect.Sets;
 import com.google.errorprone.annotations.Immutable;
@@ -94,10 +93,17 @@ public final class PathTemplate {
             } else if (segment.composite != null) {
                 StringBuilder value = new StringBuilder();
                 for (Segment part : segment.composite) {
-                    value.append(
-                            part.variable != null
-                                    ? Iterables.getOnlyElement(parameters.get(part.variable))
-                                    : part.fixed);
+                    if (part.variable != null) {
+                        List<String> values = parameters.get(part.variable);
+                        Preconditions.checkState(
+                                values.size() == 1,
+                                "Composite segment variables require exactly one value",
+                                SafeArg.of("variable", part.variable),
+                                SafeArg.of("size", values.size()));
+                        value.append(values.get(0));
+                    } else {
+                        value.append(part.fixed);
+                    }
                 }
                 url.pathSegment(value.toString());
             }

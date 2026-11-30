@@ -66,7 +66,7 @@ public final class HttpPathParser {
         if (end < pathSegment.length()) {
             parts.add(HttpPathSegments.fixed(pathSegment.substring(end)));
         }
-        // A lone part is a plain fixed or variable segment; otherwise e.g. {id}.{format}
+        // Segments with multiple parts, such as {id}.{format}, are composite
         return parts.size() == 1 ? parts.get(0) : HttpPathSegments.composite(parts);
     }
 }
