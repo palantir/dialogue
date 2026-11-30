@@ -22,16 +22,22 @@ import static org.mockito.Mockito.verify;
 
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.MoreExecutors;
+import com.google.common.util.concurrent.SettableFuture;
 import com.google.common.util.concurrent.Uninterruptibles;
 import com.palantir.callcontext.CallContextScope;
 import com.palantir.callcontext.Deadlines;
+import com.palantir.deadlines.Deadlines.Enforcement;
 import com.palantir.dialogue.Channel;
 import com.palantir.dialogue.Request;
 import com.palantir.dialogue.Response;
 import com.palantir.dialogue.TestEndpoint;
 import com.palantir.dialogue.TestResponse;
+import com.palantir.dialogue.futures.DialogueFutures;
 import com.palantir.logsafe.exceptions.SafeRuntimeException;
+import com.palantir.tracing.CloseableTracer;
+import com.palantir.tracing.Tracers;
 import java.time.Duration;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -78,6 +84,49 @@ public class BlockingChannelAdapterTest {
         assertThat(result).succeedsWithin(Duration.ofSeconds(3)).isSameAs(stubResponse);
         assertThat(remainingDeadline.get())
                 .hasValueSatisfying(remaining -> assertThat(remaining).isLessThanOrEqualTo(Duration.ofSeconds(1)));
+    }
+
+    @Test
+    public void testCustomExecutorPropagatesCallContext() {
+        CountDownLatch listening = new CountDownLatch(1);
+        AtomicReference<Optional<Duration>> taskDeadline = new AtomicReference<>();
+        // Custom executors are often only tracing-wrapped, which carries the trace's deadline but not the call context
+        Channel channel = BlockingChannelAdapter.of(
+                (_endpoint, _request) -> {
+                    taskDeadline.set(Deadlines.getRemainingDeadline());
+                    try {
+                        listening.await();
+                    } catch (InterruptedException e) {
+                        throw new RuntimeException(e);
+                    }
+                    return stubResponse;
+                },
+                Tracers.wrap("custom-executor", executor));
+
+        ListenableFuture<Response> result;
+        try (CloseableTracer ignored = CloseableTracer.startSpan("test")) {
+            // An expired deadline stored for the trace, which the caller's context suppresses
+            com.palantir.deadlines.Deadlines.parseFromRequest(
+                    Optional.empty(),
+                    Map.of("Expect-Within", "0"),
+                    (headers, headerName) -> Optional.ofNullable(headers.get(headerName)),
+                    Enforcement.ENFORCE);
+            try (CallContextScope ignoredScope = Deadlines.withoutDeadline()) {
+                result = channel.execute(TestEndpoint.POST, Request.builder().build());
+            }
+        }
+        SettableFuture<Optional<Duration>> completionDeadline = SettableFuture.create();
+        DialogueFutures.addDirectListener(result, () -> completionDeadline.set(Deadlines.getRemainingDeadline()));
+        listening.countDown();
+
+        assertThat(result).succeedsWithin(Duration.ofSeconds(3)).isSameAs(stubResponse);
+        assertThat(taskDeadline.get())
+                .as("the task runs with the caller's context, not the trace's deadline")
+                .isEmpty();
+        assertThat(completionDeadline)
+                .as("work completing the request runs with the caller's context")
+                .succeedsWithin(Duration.ofSeconds(3))
+                .isEqualTo(Optional.empty());
     }
 
     @Test

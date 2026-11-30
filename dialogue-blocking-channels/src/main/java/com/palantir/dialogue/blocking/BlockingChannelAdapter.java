@@ -22,6 +22,7 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.palantir.callcontext.CallContext;
+import com.palantir.callcontext.CallContextScope;
 import com.palantir.dialogue.Channel;
 import com.palantir.dialogue.Endpoint;
 import com.palantir.dialogue.Request;
@@ -46,16 +47,15 @@ public final class BlockingChannelAdapter {
     private static final SafeLogger log = SafeLoggerFactory.get(BlockingChannelAdapter.class);
 
     @SuppressWarnings("deprecation") // No reasonable way to pass a tagged registry to this singleton
-    private static final Supplier<ExecutorService> blockingExecutor =
-            Suppliers.memoize(() -> CallContext.propagating(Tracers.wrap(
-                    "dialogue-blocking-channel",
-                    Executors.newCachedThreadPool(MetricRegistries.instrument(
-                            SharedTaggedMetricRegistries.getSingleton(),
-                            new ThreadFactoryBuilder()
-                                    .setNameFormat("dialogue-blocking-channel-%d")
-                                    .setDaemon(true)
-                                    .build(),
-                            "dialogue-blocking-channel")))));
+    private static final Supplier<ExecutorService> blockingExecutor = Suppliers.memoize(() -> Tracers.wrap(
+            "dialogue-blocking-channel",
+            Executors.newCachedThreadPool(MetricRegistries.instrument(
+                    SharedTaggedMetricRegistries.getSingleton(),
+                    new ThreadFactoryBuilder()
+                            .setNameFormat("dialogue-blocking-channel-%d")
+                            .setDaemon(true)
+                            .build(),
+                    "dialogue-blocking-channel"))));
 
     public static Channel of(BlockingChannel blockingChannel) {
         return of(blockingChannel, blockingExecutor.get());
@@ -123,6 +123,8 @@ public final class BlockingChannelAdapter {
             private final BlockingChannel delegate;
             private final Endpoint endpoint;
             private final Request request;
+            // Executors may not carry call contexts (tracing does not), so the task binds the caller's context
+            private final CallContext callContext = CallContext.current();
 
             BlockingChannelAdapterTask(
                     BlockingChannel delegate, Endpoint endpoint, Request request, SettableFuture<Response> result) {
@@ -138,23 +140,26 @@ public final class BlockingChannelAdapter {
                 if (result.isDone()) {
                     return;
                 }
-                try {
-                    Response response = delegate.execute(endpoint, request);
-                    if (!result.set(response)) {
-                        log.info(
-                                "Received response, but future has already been completed",
-                                SafeArg.of("service", endpoint.serviceName()),
-                                SafeArg.of("endpoint", endpoint.endpointName()),
-                                SafeArg.of("futureCancelled", result.isCancelled()));
-                        response.close();
-                    }
-                } catch (Throwable t) {
-                    if (!result.setException(t)) {
-                        log.info(
-                                "Failed to set future exception",
-                                SafeArg.of("service", endpoint.serviceName()),
-                                SafeArg.of("endpoint", endpoint.endpointName()),
-                                t);
+                // Completing the result runs its listeners on this thread, so the scope covers that too
+                try (CallContextScope ignored = callContext.attach()) {
+                    try {
+                        Response response = delegate.execute(endpoint, request);
+                        if (!result.set(response)) {
+                            log.info(
+                                    "Received response, but future has already been completed",
+                                    SafeArg.of("service", endpoint.serviceName()),
+                                    SafeArg.of("endpoint", endpoint.endpointName()),
+                                    SafeArg.of("futureCancelled", result.isCancelled()));
+                            response.close();
+                        }
+                    } catch (Throwable t) {
+                        if (!result.setException(t)) {
+                            log.info(
+                                    "Failed to set future exception",
+                                    SafeArg.of("service", endpoint.serviceName()),
+                                    SafeArg.of("endpoint", endpoint.endpointName()),
+                                    t);
+                        }
                     }
                 }
             }

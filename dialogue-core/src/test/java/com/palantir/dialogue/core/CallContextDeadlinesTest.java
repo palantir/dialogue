@@ -25,7 +25,6 @@ import com.github.benmanes.caffeine.cache.Ticker;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
-import com.google.common.util.concurrent.Uninterruptibles;
 import com.palantir.callcontext.CallContext;
 import com.palantir.callcontext.CallContextScope;
 import com.palantir.callcontext.Deadlines;
@@ -253,8 +252,7 @@ final class CallContextDeadlinesTest {
                 response = retrying.execute(Request.builder().build());
             }
 
-            // The retry runs on the retry scheduler
-            assertThat(response).succeedsWithin(Duration.ofSeconds(5));
+            assertThat(response).as("the retry runs on the retry scheduler").succeedsWithin(Duration.ofSeconds(5));
             assertThat(attemptDeadlines)
                     .hasSize(2)
                     .allSatisfy(remaining -> assertThat(remaining)
@@ -267,9 +265,16 @@ final class CallContextDeadlinesTest {
             EndpointChannel delegate = _request ->
                     Futures.immediateFuture(new TestResponse().code(attempts.getAndIncrement() == 0 ? 503 : 200));
             EndpointChannel retrying = retryingChannel(delegate, Duration.ofMillis(1));
-            // Holds the retry scheduler until the test is listening for the response
+            // Holds the retry scheduler until the test is listening for the response, or until shutdownNow()
+            // interrupts it if the test fails first
             CountDownLatch listening = new CountDownLatch(1);
-            scheduler.execute(() -> Uninterruptibles.awaitUninterruptibly(listening));
+            scheduler.execute(() -> {
+                try {
+                    listening.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
 
             ListenableFuture<Response> response;
             try (CallContextScope ignored = Deadlines.withDeadline(CONTEXT_DEADLINE)) {
