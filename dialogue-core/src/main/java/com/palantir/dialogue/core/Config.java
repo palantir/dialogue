@@ -39,6 +39,8 @@ import org.immutables.value.Value;
 @Value.Immutable
 interface Config {
 
+    Duration DEFAULT_QUEUE_TIMEOUT = Duration.ofHours(8);
+
     String channelName();
 
     DialogueChannelFactory channelFactory();
@@ -89,7 +91,7 @@ interface Config {
 
     @Value.Default
     default Optional<Duration> queueTimeout() {
-        return rawConfig().queueTimeout();
+        return rawConfig().queueTimeout().or(() -> Optional.of(DEFAULT_QUEUE_TIMEOUT));
     }
 
     /**
