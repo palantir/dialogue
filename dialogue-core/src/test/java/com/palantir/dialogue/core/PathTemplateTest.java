@@ -86,6 +86,8 @@ public final class PathTemplateTest {
                 .build();
         assertThat(fill(template, B_C)).isEqualTo("/a/B.C");
         assertThat(fill(template, ImmutableListMultimap.copyOf(B_C.entrySet()))).isEqualTo("/a/B.C");
+        assertThat(fill(template, ImmutableListMultimap.of("b", "", "c", "C"))).isEqualTo("/a/.C");
+        assertThat(fill(template, ImmutableListMultimap.of("b", "B", "c", ""))).isEqualTo("/a/B.");
     }
 
     @Test
