@@ -157,13 +157,16 @@ public class QueuedChannelTest {
         List<ListenableFuture<Response>> queuedResponses = new ArrayList<>();
         for (int i = 0; i < 10_000; i++) {
             queuedResponses.add(
-                    queued.maybeExecute(TestEndpoint.GET, Request.builder().build()).get());
+                    queued.maybeExecute(TestEndpoint.GET, Request.builder().build())
+                            .get());
         }
 
         failImmediately.set(true);
         inFlight.set(new TestResponse().code(200));
 
-        assertThat(queuedResponses.stream().filter(response -> !response.isDone()).count())
+        assertThat(queuedResponses.stream()
+                        .filter(response -> !response.isDone())
+                        .count())
                 .as("queued calls that never completed")
                 .isZero();
     }

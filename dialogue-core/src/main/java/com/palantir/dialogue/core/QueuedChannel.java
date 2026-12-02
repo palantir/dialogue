@@ -501,7 +501,14 @@ final class QueuedChannel implements Channel {
                 cleanupDeferredCall(queueHead);
                 inFlight.incrementAndGet();
                 ListenableFuture<Response> response = maybeResponse.get();
-                DialogueFutures.addDirectCallback(response, new ForwardAndSchedule(queuedResponse));
+                if (response.isDone()) {
+                    // The callback runs inline on a done future, so scheduling from it would recurse once per queued
+                    // call that fails immediately (e.g. on an expired deadline) and overflow the stack. The drain loop
+                    // in schedule() picks up the next call instead.
+                    DialogueFutures.addDirectCallback(response, new ForwardAndSchedule(queuedResponse, false));
+                    return true;
+                }
+                DialogueFutures.addDirectCallback(response, new ForwardAndSchedule(queuedResponse, true));
                 DialogueFutures.addDirectListener(queuedResponse, () -> {
                     if (queuedResponse.isCancelled()) {
                         // TODO(ckozak): Consider capturing the argument value provided to cancel to propagate
@@ -670,13 +677,15 @@ final class QueuedChannel implements Channel {
 
     /**
      * Forward the success or failure of the call to the SettableFuture that was previously returned to the caller.
-     * This also schedules the next set of requests to be run.
+     * This also schedules the next set of requests to be run, unless {@code scheduleOnCompletion} is false.
      */
     private class ForwardAndSchedule implements FutureCallback<Response> {
         private final SettableFuture<Response> response;
+        private final boolean scheduleOnCompletion;
 
-        ForwardAndSchedule(SettableFuture<Response> response) {
+        ForwardAndSchedule(SettableFuture<Response> response, boolean scheduleOnCompletion) {
             this.response = response;
+            this.scheduleOnCompletion = scheduleOnCompletion;
         }
 
         @Override
@@ -687,7 +696,9 @@ final class QueuedChannel implements Channel {
             if (result != null && !response.set(result)) {
                 result.close();
             }
-            schedule();
+            if (scheduleOnCompletion) {
+                schedule();
+            }
         }
 
         @Override
@@ -702,7 +713,9 @@ final class QueuedChannel implements Channel {
                     log.info("Call failed after the future completed", throwable);
                 }
             }
-            schedule();
+            if (scheduleOnCompletion) {
+                schedule();
+            }
         }
     }
 
