@@ -64,19 +64,16 @@ public final class PathTemplate {
         for (Segment segment : segments) {
             if (segment.fixed != null) {
                 url.pathSegment(segment.fixed);
-            } else if (segment.composite != null) {
-                StringBuilder value = new StringBuilder();
-                for (Segment part : segment.composite) {
-                    if (part.fixed != null) {
-                        value.append(part.fixed);
-                    } else {
-                        value.append(variableValue(parameters, part.variable));
-                        numVariableSegments += 1;
-                    }
-                }
-                url.pathSegment(value.toString());
             } else {
-                url.pathSegment(variableValue(parameters, segment.variable));
+                Preconditions.checkState(
+                        segment.composite == null, "Composite segments require fill(ListMultimap, UrlBuilder)");
+                String variableSegment = parameters.get(segment.variable);
+                if (variableSegment == null) {
+                    throw new SafeNullPointerException(
+                            "Provided parameter map does not contain segment variable name",
+                            SafeArg.of("variable", segment.variable));
+                }
+                url.pathSegment(variableSegment);
                 numVariableSegments += 1;
             }
         }
@@ -108,15 +105,6 @@ public final class PathTemplate {
                 url.pathSegment(value.toString());
             }
         }
-    }
-
-    private static String variableValue(Map<String, String> parameters, @Nullable String variable) {
-        String value = parameters.get(variable);
-        if (value == null) {
-            throw new SafeNullPointerException(
-                    "Provided parameter map does not contain segment variable name", SafeArg.of("variable", variable));
-        }
-        return value;
     }
 
     public static final class PathTemplateBuilder {

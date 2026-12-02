@@ -84,10 +84,12 @@ public final class PathTemplateTest {
                 .fixed("a")
                 .composite(Segment.variable("b"), Segment.fixed("."), Segment.variable("c"))
                 .build();
-        assertThat(fill(template, B_C)).isEqualTo("/a/B.C");
         assertThat(fill(template, ImmutableListMultimap.copyOf(B_C.entrySet()))).isEqualTo("/a/B.C");
         assertThat(fill(template, ImmutableListMultimap.of("b", "", "c", "C"))).isEqualTo("/a/.C");
         assertThat(fill(template, ImmutableListMultimap.of("b", "B", "c", ""))).isEqualTo("/a/B.");
+        assertThatThrownBy(() -> fill(template, B_C))
+                .isInstanceOf(SafeIllegalStateException.class)
+                .hasMessage("Composite segments require fill(ListMultimap, UrlBuilder)");
     }
 
     @Test
