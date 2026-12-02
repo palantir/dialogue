@@ -52,7 +52,7 @@ com.palantir.conjure.java.runtime:conjure-java-jackson-serialization:8.51.0 (2 c
 
 com.palantir.conjure.java.runtime:keystores:8.51.0 (2 constraints: 5f197add)
 
-com.palantir.deadlines:deadlines:0.31.0 (1 constraints: 36052e3b)
+com.palantir.deadlines:deadlines:0.32.0 (1 constraints: 3705313b)
 
 com.palantir.goethe:goethe:0.32.0 (1 constraints: 3705313b)
 
@@ -62,15 +62,15 @@ com.palantir.refreshable:refreshable:2.20.0 (2 constraints: 4b19dada)
 
 com.palantir.ri:resource-identifier:2.27.0 (2 constraints: 5f15feda)
 
-com.palantir.safe-logging:logger:3.22.0 (13 constraints: bbd2661b)
+com.palantir.safe-logging:logger:3.22.0 (13 constraints: bcd2981c)
 
 com.palantir.safe-logging:logger-slf4j:3.22.0 (1 constraints: 320e9150)
 
 com.palantir.safe-logging:logger-spi:3.22.0 (2 constraints: 731e78b0)
 
-com.palantir.safe-logging:preconditions:3.22.0 (20 constraints: fe448f1e)
+com.palantir.safe-logging:preconditions:3.22.0 (20 constraints: ff445620)
 
-com.palantir.safe-logging:safe-logging:3.22.0 (19 constraints: 5d36f725)
+com.palantir.safe-logging:safe-logging:3.22.0 (19 constraints: 5e36c627)
 
 com.palantir.safethreadlocalrandom:safe-thread-local-random:0.16.0 (1 constraints: 3905353b)
 
@@ -88,9 +88,9 @@ com.palantir.tritium:tritium-core:0.145.0 (1 constraints: 7210b6b2)
 
 com.palantir.tritium:tritium-ids:0.145.0 (1 constraints: fe0f9aa6)
 
-com.palantir.tritium:tritium-metrics:0.145.0 (3 constraints: 9824dd0a)
+com.palantir.tritium:tritium-metrics:0.145.0 (3 constraints: 9a24430b)
 
-com.palantir.tritium:tritium-registry:0.145.0 (6 constraints: 97684466)
+com.palantir.tritium:tritium-registry:0.145.0 (6 constraints: 99680867)
 
 com.squareup:javapoet:1.13.0 (1 constraints: f50b65f7)
 
