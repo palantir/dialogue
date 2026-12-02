@@ -36,7 +36,7 @@ com.google.j2objc:j2objc-annotations:3.1 (1 constraints: b809f1a0)
 
 com.palantir.common:streams:2.17.0 (1 constraints: 3c05443b)
 
-com.palantir.conjure.java:conjure-lib:8.101.0 (2 constraints: 86240cb3)
+com.palantir.conjure.java:conjure-lib:8.102.0 (2 constraints: 872467b3)
 
 com.palantir.conjure.java.api:errors:2.83.0 (4 constraints: d13ab5fe)
 
