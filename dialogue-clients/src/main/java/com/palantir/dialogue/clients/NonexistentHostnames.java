@@ -17,13 +17,17 @@
 package com.palantir.dialogue.clients;
 
 import com.github.benmanes.caffeine.cache.Caffeine;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.Set;
 
 /** Hostnames whose most recent uncached lookup reported that they do not exist. */
 final class NonexistentHostnames {
-    private final Set<String> hostnames = Collections.newSetFromMap(
-            Caffeine.newBuilder().maximumSize(1000).<String, Boolean>build().asMap());
+    private final Set<String> hostnames = Collections.newSetFromMap(Caffeine.newBuilder()
+            .maximumSize(1000)
+            .expireAfterWrite(Duration.ofMinutes(1))
+            .<String, Boolean>build()
+            .asMap());
 
     void add(String hostname) {
         hostnames.add(hostname);
