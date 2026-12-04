@@ -161,6 +161,7 @@ final class BalancedScoreTracker {
             if (Responses.isQosDueToCustom(response)) {
                 // The server has marked this QoS exception as something that the balanced score
                 // tracker cannot understand.
+                AvoidedHosts.markSentBy(response, this);
                 return;
             }
             if (isGlobalQosStatus(response) || Responses.isServerErrorRange(response)) {

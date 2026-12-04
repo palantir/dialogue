@@ -17,74 +17,52 @@
 package com.palantir.dialogue.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
 
 import com.github.benmanes.caffeine.cache.Ticker;
-import com.google.common.collect.ImmutableList;
 import com.palantir.dialogue.Request;
+import com.palantir.dialogue.TestResponse;
+import com.palantir.dialogue.core.BalancedScoreTracker.ChannelScoreInfo;
 import com.palantir.tritium.metrics.registry.DefaultTaggedMetricRegistry;
+import java.util.List;
 import java.util.Random;
 import org.junit.jupiter.api.Test;
 
 class AvoidedHostsTest {
-    private final BalancedNodeSelectionStrategyChannel first = newChannel();
-    private final BalancedNodeSelectionStrategyChannel second = newChannel();
-    private final AvoidedHosts avoidedHosts =
-            AvoidedHosts.attach(Request.builder().build());
+    private final List<ChannelScoreInfo> hosts = new BalancedScoreTracker(
+                    3, new Random(1L), Ticker.systemTicker(), new DefaultTaggedMetricRegistry(), "channelName")
+            .channelStats();
+    private final Request request = Request.builder().build();
 
     @Test
-    void a_host_is_only_avoided_after_a_custom_qos_response_from_it() {
-        avoidedHosts.sentTo(first, 2);
-        assertThat(avoidedHosts.hosts(first)).isZero();
-
-        avoidedHosts.avoidLastHost();
-        assertThat(avoidedHosts.hosts(first)).isEqualTo(0b100);
-
-        avoidedHosts.sentTo(first, 0);
-        assertThat(avoidedHosts.hosts(first)).isEqualTo(0b100);
+    void an_unmarked_response_does_not_create_a_record() {
+        assertThat(AvoidedHosts.avoidSender(request, new TestResponse().code(429)))
+                .isFalse();
+        assertThat(AvoidedHosts.get(request)).isNull();
     }
 
     @Test
-    void avoiding_before_balanced_sent_the_call_anywhere_does_nothing() {
-        // e.g. a single-host or sticky call, which doesn't go through the balanced channel
-        avoidedHosts.avoidLastHost();
-        avoidedHosts.sentTo(first, 0);
-        assertThat(avoidedHosts.hosts(first)).isZero();
+    void records_each_host_that_sent_a_marked_response() {
+        assertThat(AvoidedHosts.avoidSender(request, sentBy(hosts.get(2)))).isTrue();
+        AvoidedHosts avoidedHosts = AvoidedHosts.get(request);
+        assertThat(avoidedHosts).isNotNull();
+        assertThat(hosts).filteredOn(avoidedHosts::contains).containsExactly(hosts.get(2));
+
+        assertThat(AvoidedHosts.avoidSender(request, sentBy(hosts.get(0)))).isTrue();
+        assertThat(AvoidedHosts.avoidSender(request, sentBy(hosts.get(2)))).isTrue();
+        assertThat(AvoidedHosts.get(request)).as("one record per call").isSameAs(avoidedHosts);
+        assertThat(hosts).filteredOn(avoidedHosts::contains).containsExactly(hosts.get(0), hosts.get(2));
     }
 
     @Test
-    void hosts_recorded_by_another_channel_are_ignored() {
-        avoidedHosts.sentTo(first, 0);
-        avoidedHosts.avoidLastHost();
-        assertThat(avoidedHosts.hosts(first)).isEqualTo(0b1);
-        assertThat(avoidedHosts.hosts(second)).isZero();
-
-        avoidedHosts.sentTo(second, 1);
-        assertThat(avoidedHosts.hosts(first))
-                .as("hosts from the previous channel are dropped")
-                .isZero();
-        avoidedHosts.avoidLastHost();
-        assertThat(avoidedHosts.hosts(second)).isEqualTo(0b10);
+    void detach_removes_the_record() {
+        AvoidedHosts.avoidSender(request, sentBy(hosts.get(0)));
+        AvoidedHosts.detach(request);
+        assertThat(AvoidedHosts.get(request)).isNull();
     }
 
-    @Test
-    void hosts_beyond_index_63_are_not_recorded() {
-        avoidedHosts.sentTo(first, 64);
-        avoidedHosts.avoidLastHost();
-        assertThat(avoidedHosts.hosts(first)).isZero();
-
-        avoidedHosts.sentTo(first, 63);
-        avoidedHosts.avoidLastHost();
-        assertThat(AvoidedHosts.contains(avoidedHosts.hosts(first), 63)).isTrue();
-        assertThat(AvoidedHosts.contains(-1L, 64)).isFalse();
-    }
-
-    private static BalancedNodeSelectionStrategyChannel newChannel() {
-        return new BalancedNodeSelectionStrategyChannel(
-                ImmutableList.of(mock(LimitedChannel.class), mock(LimitedChannel.class)),
-                new Random(1L),
-                Ticker.systemTicker(),
-                new DefaultTaggedMetricRegistry(),
-                "channelName");
+    private static TestResponse sentBy(ChannelScoreInfo host) {
+        TestResponse response = new TestResponse().code(429);
+        AvoidedHosts.markSentBy(response, host);
+        return response;
     }
 }

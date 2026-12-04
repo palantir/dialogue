@@ -56,10 +56,8 @@ final class BalancedNodeSelectionStrategyChannel implements LimitedChannel {
     // When a channel has UNHEALTHY_SCORE_MULTIPLIER times the score of a channel with INFLIGHT_COMPARISON_THRESHOLD
     // active requests, it's considered unhealthy and may not be attempted.
     private static final int UNHEALTHY_SCORE_MULTIPLIER = 2;
-    // When retrying, a host that rejected this call with a custom QoS response is ranked as if it had one more recent
-    // failure. This only changes the order in which hosts are tried for this call's retries. Host scores and
-    // concurrency limits, and so the routing of every other request, are unchanged.
-    private static final int AVOIDED_HOST_PENALTY = (int) BalancedScoreTracker.FAILURE_WEIGHT;
+    // How much one recent failure adds to a host's score.
+    private static final int RECENT_FAILURE_SCORE = (int) BalancedScoreTracker.FAILURE_WEIGHT;
 
     private final BalancedScoreTracker tracker;
     private final ImmutableList<BalancedChannel> channels;
@@ -85,11 +83,7 @@ final class BalancedNodeSelectionStrategyChannel implements LimitedChannel {
         ScoreSnapshot[] snapshotsByScore = tracker.getSnapshotsInOrderOfIncreasingScore();
         AvoidedHosts avoidedHosts = AvoidedHosts.get(request);
         if (avoidedHosts != null) {
-            long avoided = avoidedHosts.hosts(this);
-            if (avoided != 0) {
-                // The sort is stable, so hosts with equal scores keep their shuffled order.
-                Arrays.sort(snapshotsByScore, Comparator.comparingInt(snapshot -> scoreForRetry(snapshot, avoided)));
-            }
+            rankAvoidedHostsLater(snapshotsByScore, avoidedHosts);
         }
 
         int giveUpThreshold = Integer.MAX_VALUE;
@@ -133,14 +127,10 @@ final class BalancedNodeSelectionStrategyChannel implements LimitedChannel {
                 giveUpThreshold = newThreshold;
             }
 
-            int channelIndex = snapshot.getDelegate().channelIndex();
-            BalancedChannel channel = channels.get(channelIndex);
+            BalancedChannel channel = channels.get(snapshot.getDelegate().channelIndex());
             Optional<ListenableFuture<Response>> maybe =
                     StickyAttachments.maybeAddStickyToken(channel, endpoint, request, limitEnforcement);
             if (maybe.isPresent()) {
-                if (avoidedHosts != null) {
-                    avoidedHosts.sentTo(this, channelIndex);
-                }
                 return maybe;
             }
         }
@@ -148,10 +138,38 @@ final class BalancedNodeSelectionStrategyChannel implements LimitedChannel {
         return Optional.empty();
     }
 
-    private static int scoreForRetry(ScoreSnapshot snapshot, long avoidedHosts) {
+    /**
+     * Reorders hosts for a retry of a call that some hosts rejected with a custom QoS response. An avoided host will
+     * most likely reject the call again, so it goes after every other host with no recent failures, however busy
+     * that host is. A busy host can still refuse the request through its concurrency limiter. A host with recent
+     * failures may be down, so an avoided host is compared with it as if the avoided host had one more recent
+     * failure. The other hosts keep their order, and host scores and concurrency limits, and so the routing of every
+     * other request, are unchanged.
+     */
+    private static void rankAvoidedHostsLater(ScoreSnapshot[] snapshotsByScore, AvoidedHosts avoidedHosts) {
+        boolean anyAvoided = false;
+        int highestHealthyScore = Integer.MIN_VALUE;
+        for (ScoreSnapshot snapshot : snapshotsByScore) {
+            if (avoidedHosts.contains(snapshot.getDelegate())) {
+                anyAvoided = true;
+            } else if (snapshot.getScore() - snapshot.getInflight() < RECENT_FAILURE_SCORE) {
+                // A score is the number of requests in flight plus the weight of recent failures.
+                highestHealthyScore = Math.max(highestHealthyScore, snapshot.getScore());
+            }
+        }
+        if (anyAvoided) {
+            int lowestAvoidedRank = IntMath.saturatedAdd(highestHealthyScore, 1);
+            // The sort is stable, so hosts with equal ranks keep their order.
+            Arrays.sort(
+                    snapshotsByScore,
+                    Comparator.comparingInt(snapshot -> rankForRetry(snapshot, avoidedHosts, lowestAvoidedRank)));
+        }
+    }
+
+    private static int rankForRetry(ScoreSnapshot snapshot, AvoidedHosts avoidedHosts, int lowestAvoidedRank) {
         int score = snapshot.getScore();
-        return AvoidedHosts.contains(avoidedHosts, snapshot.getDelegate().channelIndex())
-                ? IntMath.saturatedAdd(score, AVOIDED_HOST_PENALTY)
+        return avoidedHosts.contains(snapshot.getDelegate())
+                ? Math.max(IntMath.saturatedAdd(score, RECENT_FAILURE_SCORE), lowestAvoidedRank)
                 : score;
     }
 

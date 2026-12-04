@@ -281,7 +281,6 @@ final class RetryingChannel implements EndpointChannel {
     private final class RetryingCallback {
         private final Endpoint endpoint;
         private final Request request;
-        private final AvoidedHosts avoidedHosts;
         private final Optional<SafeRuntimeException> callsiteStacktrace;
         private final DetachedSpan span = DetachedSpan.start("Dialogue-RetryingChannel");
         private int failures = 0;
@@ -289,12 +288,12 @@ final class RetryingChannel implements EndpointChannel {
         // are diagnostic.
         private boolean sawRetriesExhausted = false;
         private int diagnosticRetries = 0;
+        private boolean avoidingHosts = false;
 
         private RetryingCallback(
                 Endpoint endpoint, Request request, Optional<SafeRuntimeException> callsiteStacktrace) {
             this.endpoint = endpoint;
             this.request = trackNonRepeatableBodyConsumption(request);
-            this.avoidedHosts = AvoidedHosts.attach(this.request);
             this.callsiteStacktrace = callsiteStacktrace;
         }
 
@@ -303,7 +302,7 @@ final class RetryingChannel implements EndpointChannel {
             DialogueFutures.addDirectCallback(result, new FutureCallback<>() {
                 @Override
                 public void onSuccess(@Nullable Response response) {
-                    AvoidedHosts.detach(request);
+                    detachAvoidedHosts();
                     markDiagnosticMetrics(Responses.isSuccess(response));
                     if (failures > 0) {
                         span.complete(RetryingCallbackTranslator.INSTANCE, RetryingCallback.this);
@@ -321,7 +320,7 @@ final class RetryingChannel implements EndpointChannel {
 
                 @Override
                 public void onFailure(Throwable _throwable) {
-                    AvoidedHosts.detach(request);
+                    detachAvoidedHosts();
                     markDiagnosticMetrics(false);
                     if (requestCanBeRetried()) {
                         retryCountFailureHistogram.get().update(failures);
@@ -332,6 +331,12 @@ final class RetryingChannel implements EndpointChannel {
                 }
             });
             return result;
+        }
+
+        private void detachAvoidedHosts() {
+            if (avoidingHosts) {
+                AvoidedHosts.detach(request);
+            }
         }
 
         private void markDiagnosticMetrics(boolean success) {
@@ -371,7 +376,7 @@ final class RetryingChannel implements EndpointChannel {
             if (canRetryRequest && isRetryableQosStatus(response)) {
                 if (Responses.isQosDueToCustom(response)) {
                     // The rejection is specific to this request, so send its retries to other hosts if possible.
-                    avoidedHosts.avoidLastHost();
+                    avoidingHosts |= AvoidedHosts.avoidSender(request, response);
                 }
                 return incrementFailuresAndMaybeRetry(
                         response, qosThrowable, retryDueToQosResponse.get(), exhaustedDueToQosResponse.get());
