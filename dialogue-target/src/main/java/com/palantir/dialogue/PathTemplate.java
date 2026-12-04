@@ -120,7 +120,13 @@ public final class PathTemplate {
             return this;
         }
 
-        /** Adds a single segment made of fixed and variable parts, e.g. {@code {id}.{format}}. */
+        /**
+         * Adds a single segment made of fixed and variable parts, e.g. {@code {id}.{format}}.
+         *
+         * <p>Composite templates require {@link PathTemplate#fill(ListMultimap, UrlBuilder)}, which generated clients
+         * already use. Each composite variable requires exactly one value; the
+         * {@link PathTemplate#fill(Map, UrlBuilder)} overload remains limited to ordinary segments.
+         */
         public PathTemplateBuilder composite(Segment... parts) {
             segments.add(Segment.composite(parts));
             return this;
