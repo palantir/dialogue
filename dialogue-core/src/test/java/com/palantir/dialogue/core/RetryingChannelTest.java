@@ -24,6 +24,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.github.benmanes.caffeine.cache.Ticker;
+import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
@@ -51,13 +53,18 @@ import java.net.ConnectException;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Random;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.stubbing.Answer;
@@ -261,6 +268,118 @@ public class RetryingChannelTest {
                 .as("After retries are exhausted the 429 response should be returned")
                 .isEqualTo(429);
         verify(channel, times(4)).execute(REQUEST);
+    }
+
+    @Test
+    void avoided_hosts_are_attached_for_the_duration_of_one_call() {
+        Request request = Request.builder().build();
+        List<AvoidedHosts> seenByAttempts = new ArrayList<>();
+        when(channel.execute(request)).thenAnswer((Answer<ListenableFuture<Response>>) _invocation -> {
+            seenByAttempts.add(AvoidedHosts.get(request));
+            return Futures.immediateFuture(new TestResponse().code(seenByAttempts.size() == 1 ? 503 : 200));
+        });
+        EndpointChannel retryer = new RetryingChannel(
+                new DefaultTaggedMetricRegistry(),
+                channel,
+                TestEndpoint.POST,
+                "my-channel",
+                3,
+                Duration.ZERO,
+                ClientConfiguration.ServerQoS.AUTOMATIC_RETRY,
+                ClientConfiguration.RetryOnTimeout.DISABLED);
+
+        assertThat(Futures.getUnchecked(retryer.execute(request)).code()).isEqualTo(200);
+
+        assertThat(seenByAttempts).hasSize(2).doesNotContainNull();
+        assertThat(seenByAttempts.get(1)).as("both attempts share one record").isSameAs(seenByAttempts.get(0));
+        assertThat(AvoidedHosts.get(request))
+                .as("the record is removed when the call completes")
+                .isNull();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "429, CUSTOM, true",
+        "503, CUSTOM, true",
+        "429, UNKNOWN, false",
+        "503, UNKNOWN, false",
+        "429, , false",
+        "503, , false",
+        "500, , false",
+    })
+    void only_custom_qos_responses_make_the_retry_avoid_the_host(
+            int status, @Nullable DueTo dueTo, boolean expectAvoided) {
+        BalancedNodeSelectionStrategyChannel nodeSelection = new BalancedNodeSelectionStrategyChannel(
+                ImmutableList.of(mock(LimitedChannel.class), mock(LimitedChannel.class)),
+                new Random(1L),
+                Ticker.systemTicker(),
+                new DefaultTaggedMetricRegistry(),
+                "my-channel");
+        Request request = Request.builder().build();
+        List<Long> avoidedBeforeEachAttempt = new ArrayList<>();
+        when(channel.execute(request)).thenAnswer((Answer<ListenableFuture<Response>>) _invocation -> {
+            AvoidedHosts avoidedHosts = AvoidedHosts.get(request);
+            avoidedBeforeEachAttempt.add(avoidedHosts.hosts(nodeSelection));
+            if (avoidedBeforeEachAttempt.size() > 1) {
+                return Futures.immediateFuture(new TestResponse().code(200));
+            }
+            avoidedHosts.sentTo(nodeSelection, 1);
+            TestResponse response = new TestResponse().code(status);
+            if (dueTo != null) {
+                QosReasons.encodeToResponse(
+                        QosReason.builder().reason("reason").dueTo(dueTo).build(),
+                        response,
+                        TestResponseQosEncoder.INSTANCE);
+            }
+            return Futures.immediateFuture(response);
+        });
+        EndpointChannel retryer = new RetryingChannel(
+                new DefaultTaggedMetricRegistry(),
+                channel,
+                TestEndpoint.GET,
+                "my-channel",
+                3,
+                Duration.ZERO,
+                ClientConfiguration.ServerQoS.AUTOMATIC_RETRY,
+                ClientConfiguration.RetryOnTimeout.DISABLED);
+
+        assertThat(Futures.getUnchecked(retryer.execute(request)).code()).isEqualTo(200);
+
+        assertThat(avoidedBeforeEachAttempt).containsExactly(0L, expectAvoided ? 0b10L : 0L);
+    }
+
+    @Test
+    void connection_failures_do_not_make_the_retry_avoid_the_host() {
+        BalancedNodeSelectionStrategyChannel nodeSelection = new BalancedNodeSelectionStrategyChannel(
+                ImmutableList.of(mock(LimitedChannel.class), mock(LimitedChannel.class)),
+                new Random(1L),
+                Ticker.systemTicker(),
+                new DefaultTaggedMetricRegistry(),
+                "my-channel");
+        Request request = Request.builder().build();
+        List<Long> avoidedBeforeEachAttempt = new ArrayList<>();
+        when(channel.execute(request)).thenAnswer((Answer<ListenableFuture<Response>>) _invocation -> {
+            AvoidedHosts avoidedHosts = AvoidedHosts.get(request);
+            avoidedBeforeEachAttempt.add(avoidedHosts.hosts(nodeSelection));
+            if (avoidedBeforeEachAttempt.size() > 1) {
+                return Futures.immediateFuture(new TestResponse().code(200));
+            }
+            avoidedHosts.sentTo(nodeSelection, 1);
+            return Futures.immediateFailedFuture(new SafeIoException("connection reset"));
+        });
+        EndpointChannel retryer = new RetryingChannel(
+                new DefaultTaggedMetricRegistry(),
+                channel,
+                TestEndpoint.GET,
+                "my-channel",
+                3,
+                Duration.ZERO,
+                ClientConfiguration.ServerQoS.AUTOMATIC_RETRY,
+                ClientConfiguration.RetryOnTimeout.DISABLED);
+
+        assertThat(Futures.getUnchecked(retryer.execute(request)).code()).isEqualTo(200);
+
+        assertThat(avoidedBeforeEachAttempt).containsExactly(0L, 0L);
     }
 
     @Test

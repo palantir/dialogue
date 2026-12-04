@@ -33,6 +33,8 @@ import com.palantir.logsafe.UnsafeArg;
 import com.palantir.logsafe.logger.SafeLogger;
 import com.palantir.logsafe.logger.SafeLoggerFactory;
 import com.palantir.tritium.metrics.registry.TaggedMetricRegistry;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Optional;
 import java.util.Random;
 import java.util.stream.IntStream;
@@ -54,6 +56,10 @@ final class BalancedNodeSelectionStrategyChannel implements LimitedChannel {
     // When a channel has UNHEALTHY_SCORE_MULTIPLIER times the score of a channel with INFLIGHT_COMPARISON_THRESHOLD
     // active requests, it's considered unhealthy and may not be attempted.
     private static final int UNHEALTHY_SCORE_MULTIPLIER = 2;
+    // When retrying, a host that rejected this call with a custom QoS response is ranked as if it had one more recent
+    // failure. This only changes the order in which hosts are tried for this call's retries. Host scores and
+    // concurrency limits, and so the routing of every other request, are unchanged.
+    private static final int AVOIDED_HOST_PENALTY = (int) BalancedScoreTracker.FAILURE_WEIGHT;
 
     private final BalancedScoreTracker tracker;
     private final ImmutableList<BalancedChannel> channels;
@@ -77,6 +83,14 @@ final class BalancedNodeSelectionStrategyChannel implements LimitedChannel {
     public Optional<ListenableFuture<Response>> maybeExecute(
             Endpoint endpoint, Request request, LimitEnforcement limitEnforcement) {
         ScoreSnapshot[] snapshotsByScore = tracker.getSnapshotsInOrderOfIncreasingScore();
+        AvoidedHosts avoidedHosts = AvoidedHosts.get(request);
+        if (avoidedHosts != null) {
+            long avoided = avoidedHosts.hosts(this);
+            if (avoided != 0) {
+                // The sort is stable, so hosts with equal scores keep their shuffled order.
+                Arrays.sort(snapshotsByScore, Comparator.comparingInt(snapshot -> scoreForRetry(snapshot, avoided)));
+            }
+        }
 
         int giveUpThreshold = Integer.MAX_VALUE;
         for (ScoreSnapshot snapshot : snapshotsByScore) {
@@ -92,17 +106,20 @@ final class BalancedNodeSelectionStrategyChannel implements LimitedChannel {
              *
              * Note that this functionality is not safe if the preferred channel had zero inflight requests (as this
              * could result in infinite queuing).
+             *
+             * We skip rather than stop, because on a retry, hosts the call is avoiding are sorted later and may have
+             * lower scores than this one. When nothing was re-sorted, every later channel scores at least as
+             * high, so they are all skipped and the request is queued as before.
              */
             if (snapshot.getScore() > giveUpThreshold) {
                 if (log.isDebugEnabled()) {
                     log.debug(
-                            "Giving up and queueing because channel score ({}) for channel {} is not worth sending a "
-                                    + "request to ({})",
-                            SafeArg.of("score", snapshot.getScore()),
+                            "Skipping channel {} because its score ({}) is not worth sending a request to ({})",
                             SafeArg.of("hostIndex", snapshot.getDelegate().channelIndex()),
+                            SafeArg.of("score", snapshot.getScore()),
                             SafeArg.of("giveUpScore", giveUpThreshold));
                 }
-                return Optional.empty();
+                continue;
             }
             if (snapshot.getInflight() > INFLIGHT_COMPARISON_THRESHOLD) {
                 int newThreshold = IntMath.saturatedMultiply(snapshot.getScore(), UNHEALTHY_SCORE_MULTIPLIER);
@@ -116,15 +133,26 @@ final class BalancedNodeSelectionStrategyChannel implements LimitedChannel {
                 giveUpThreshold = newThreshold;
             }
 
-            BalancedChannel channel = channels.get(snapshot.getDelegate().channelIndex());
+            int channelIndex = snapshot.getDelegate().channelIndex();
+            BalancedChannel channel = channels.get(channelIndex);
             Optional<ListenableFuture<Response>> maybe =
                     StickyAttachments.maybeAddStickyToken(channel, endpoint, request, limitEnforcement);
             if (maybe.isPresent()) {
+                if (avoidedHosts != null) {
+                    avoidedHosts.sentTo(this, channelIndex);
+                }
                 return maybe;
             }
         }
 
         return Optional.empty();
+    }
+
+    private static int scoreForRetry(ScoreSnapshot snapshot, long avoidedHosts) {
+        int score = snapshot.getScore();
+        return AvoidedHosts.contains(avoidedHosts, snapshot.getDelegate().channelIndex())
+                ? IntMath.saturatedAdd(score, AVOIDED_HOST_PENALTY)
+                : score;
     }
 
     private static final class BalancedChannel implements LimitedChannel {

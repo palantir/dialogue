@@ -1,0 +1,11 @@
+success=51.4%	client_mean=PT0.940069415S 	server_cpu=PT2M48.825S    	client_received=6000/6000	server_resps=17660	codes={200=3085, 429=2915}
+client=0 endpoint	client_mean=PT1.838209682S 
+client=1 endpoint	client_mean=PT1.925274881S 
+client=2 endpoint	client_mean=PT0.05S        
+client=3 endpoint	client_mean=PT0.05S        
+client=4 endpoint	client_mean=PT1.901704108S 
+client=5 endpoint	client_mean=PT1.85807116S  
+client=6 endpoint	client_mean=PT1.886604623S 
+client=7 endpoint	client_mean=PT0.05S        
+client=8 endpoint	client_mean=PT0.05S        
+client=9 endpoint	client_mean=PT0.05S        

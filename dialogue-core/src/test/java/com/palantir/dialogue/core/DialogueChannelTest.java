@@ -39,6 +39,9 @@ import com.google.common.util.concurrent.SettableFuture;
 import com.palantir.conjure.java.api.config.service.ServiceConfiguration;
 import com.palantir.conjure.java.api.config.service.UserAgent;
 import com.palantir.conjure.java.api.config.ssl.SslConfiguration;
+import com.palantir.conjure.java.api.errors.QosReason;
+import com.palantir.conjure.java.api.errors.QosReason.DueTo;
+import com.palantir.conjure.java.api.errors.QosReasons;
 import com.palantir.conjure.java.client.config.ClientConfiguration;
 import com.palantir.conjure.java.client.config.ClientConfigurations;
 import com.palantir.conjure.java.client.config.NodeSelectionStrategy;
@@ -50,6 +53,7 @@ import com.palantir.dialogue.RequestBody;
 import com.palantir.dialogue.Response;
 import com.palantir.dialogue.TestEndpoint;
 import com.palantir.dialogue.TestResponse;
+import com.palantir.dialogue.TestResponseQosEncoder;
 import com.palantir.dialogue.TypeMarker;
 import com.palantir.dialogue.core.DialogueClientMetrics.RequestRetryDiagnosticRequests_Result;
 import com.palantir.dialogue.core.DialogueClientMetrics.RequestRetryDiagnosticRetries_Result;
@@ -705,6 +709,53 @@ public final class DialogueChannelTest {
         stickyTarget.accept(request);
         response = Futures.getDone(channel.execute(endpoint, request));
         assertThat(response.getFirstHeader(uriHeader)).hasValue(expectedUri);
+    }
+
+    @Test
+    void retry_after_custom_qos_avoids_the_host_that_sent_it() throws ExecutionException {
+        String rejectingUri = "http://localhost";
+        AtomicInteger attempts = new AtomicInteger();
+        DialogueChannelFactory factory = args -> {
+            Channel hostChannel = Mockito.mock(Channel.class);
+            lenient().when(hostChannel.execute(eq(endpoint), any())).thenAnswer((Answer<ListenableFuture<Response>>)
+                    _invocation -> {
+                        attempts.incrementAndGet();
+                        TestResponse hostResponse = new TestResponse().code(200);
+                        if (args.uri().equals(rejectingUri)) {
+                            hostResponse.code(429);
+                            QosReasons.encodeToResponse(
+                                    QosReason.builder()
+                                            .reason("per-user-quota")
+                                            .dueTo(DueTo.CUSTOM)
+                                            .build(),
+                                    hostResponse,
+                                    TestResponseQosEncoder.INSTANCE);
+                        }
+                        return Futures.immediateFuture(hostResponse);
+                    });
+            return hostChannel;
+        };
+        channel = DialogueChannel.builder()
+                .channelName("my-channel")
+                .clientConfiguration(ClientConfiguration.builder()
+                        .from(stubConfig)
+                        .uris(ImmutableList.of(rejectingUri, "http://localhost2"))
+                        .backoffSlotSize(Duration.ZERO)
+                        .build())
+                .factory(factory)
+                .random(new Random(1L))
+                .build();
+
+        for (int i = 0; i < 100; i++) {
+            attempts.set(0);
+            try (Response result =
+                    Futures.getDone(channel.execute(endpoint, Request.builder().build()))) {
+                assertThat(result.code()).as("call %s", i).isEqualTo(200);
+            }
+            assertThat(attempts.get())
+                    .as("call %s should not be retried on the host that rejected it", i)
+                    .isLessThanOrEqualTo(2);
+        }
     }
 
     private Request createRequestWithAddExecutedOnAttachment() {

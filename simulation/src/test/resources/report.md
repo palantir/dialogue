@@ -97,6 +97,42 @@ client=lowload endpoint	client_mean=PT0.1S
 client=burst endpoint	client_mean=PT0.1S         
 client=lowload endpoint	client_mean=PT0.1S         
 
+     custom_qos_from_one_node[CONCURRENCY_LIMITER_PIN_UNTIL_ERROR].txt:	success=51.4%	client_mean=PT0.940069415S 	server_cpu=PT2M48.825S    	client_received=6000/6000	server_resps=17660	codes={200=3085, 429=2915}
+client=0 endpoint	client_mean=PT1.838209682S 
+client=1 endpoint	client_mean=PT1.925274881S 
+client=2 endpoint	client_mean=PT0.05S        
+client=3 endpoint	client_mean=PT0.05S        
+client=4 endpoint	client_mean=PT1.901704108S 
+client=5 endpoint	client_mean=PT1.85807116S  
+client=6 endpoint	client_mean=PT1.886604623S 
+client=7 endpoint	client_mean=PT0.05S        
+client=8 endpoint	client_mean=PT0.05S        
+client=9 endpoint	client_mean=PT0.05S        
+
+         custom_qos_from_one_node[CONCURRENCY_LIMITER_ROUND_ROBIN].txt:	success=100.0%	client_mean=PT0.102827506S 	server_cpu=PT5M2.487S     	client_received=6000/6000	server_resps=8487	codes={200=6000}
+client=0 endpoint	client_mean=PT0.105050946S 
+client=1 endpoint	client_mean=PT0.102701923S 
+client=2 endpoint	client_mean=PT0.108285897S 
+client=3 endpoint	client_mean=PT0.098601202S 
+client=4 endpoint	client_mean=PT0.101744578S 
+client=5 endpoint	client_mean=PT0.106462175S 
+client=6 endpoint	client_mean=PT0.101915643S 
+client=7 endpoint	client_mean=PT0.10702042S  
+client=8 endpoint	client_mean=PT0.09636323S  
+client=9 endpoint	client_mean=PT0.100436605S 
+
+                   custom_qos_from_one_node[UNLIMITED_ROUND_ROBIN].txt:	success=100.0%	client_mean=PT0.102827506S 	server_cpu=PT5M2.487S     	client_received=6000/6000	server_resps=8487	codes={200=6000}
+client=0 endpoint	client_mean=PT0.105050946S 
+client=1 endpoint	client_mean=PT0.102701923S 
+client=2 endpoint	client_mean=PT0.108285897S 
+client=3 endpoint	client_mean=PT0.098601202S 
+client=4 endpoint	client_mean=PT0.101744578S 
+client=5 endpoint	client_mean=PT0.106462175S 
+client=6 endpoint	client_mean=PT0.101915643S 
+client=7 endpoint	client_mean=PT0.10702042S  
+client=8 endpoint	client_mean=PT0.09636323S  
+client=9 endpoint	client_mean=PT0.100436605S 
+
              drastic_slowdown[CONCURRENCY_LIMITER_PIN_UNTIL_ERROR].txt:	success=100.0%	client_mean=PT3.120674249S 	server_cpu=PT41M7.682333314S	client_received=4000/4000	server_resps=4000	codes={200=4000}
 client=0 endpoint	client_mean=PT0.068773437S 
 client=1 endpoint	client_mean=PT7.862170666S 
@@ -748,6 +784,21 @@ client=9 endpoint	client_mean=PT0.000001S
 ## `burst_then_low_load[UNLIMITED_ROUND_ROBIN]_exponential_ramp`
 <table><tr><th>develop</th><th>current</th></tr>
 <tr><td><image width=400 src="https://media.githubusercontent.com/media/palantir/dialogue/develop/simulation/src/test/resources/burst_then_low_load[UNLIMITED_ROUND_ROBIN]_exponential_ramp.png" /></td><td><image width=400 src="burst_then_low_load[UNLIMITED_ROUND_ROBIN]_exponential_ramp.png" /></td></tr></table>
+
+
+## `custom_qos_from_one_node[CONCURRENCY_LIMITER_PIN_UNTIL_ERROR]`
+<table><tr><th>develop</th><th>current</th></tr>
+<tr><td><image width=400 src="https://media.githubusercontent.com/media/palantir/dialogue/develop/simulation/src/test/resources/custom_qos_from_one_node[CONCURRENCY_LIMITER_PIN_UNTIL_ERROR].png" /></td><td><image width=400 src="custom_qos_from_one_node[CONCURRENCY_LIMITER_PIN_UNTIL_ERROR].png" /></td></tr></table>
+
+
+## `custom_qos_from_one_node[CONCURRENCY_LIMITER_ROUND_ROBIN]`
+<table><tr><th>develop</th><th>current</th></tr>
+<tr><td><image width=400 src="https://media.githubusercontent.com/media/palantir/dialogue/develop/simulation/src/test/resources/custom_qos_from_one_node[CONCURRENCY_LIMITER_ROUND_ROBIN].png" /></td><td><image width=400 src="custom_qos_from_one_node[CONCURRENCY_LIMITER_ROUND_ROBIN].png" /></td></tr></table>
+
+
+## `custom_qos_from_one_node[UNLIMITED_ROUND_ROBIN]`
+<table><tr><th>develop</th><th>current</th></tr>
+<tr><td><image width=400 src="https://media.githubusercontent.com/media/palantir/dialogue/develop/simulation/src/test/resources/custom_qos_from_one_node[UNLIMITED_ROUND_ROBIN].png" /></td><td><image width=400 src="custom_qos_from_one_node[UNLIMITED_ROUND_ROBIN].png" /></td></tr></table>
 
 
 ## `drastic_slowdown[CONCURRENCY_LIMITER_PIN_UNTIL_ERROR]`

@@ -19,6 +19,7 @@ package com.palantir.dialogue.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -39,11 +40,13 @@ import java.time.Duration;
 import java.util.Optional;
 import java.util.Random;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -58,6 +61,9 @@ class BalancedNodeSelectionStrategyChannelTest {
 
     @Mock
     LimitedChannel chan2;
+
+    @Mock
+    LimitedChannel chan3;
 
     private Request request = Request.builder().build();
     private Endpoint endpoint = TestEndpoint.GET;
@@ -207,6 +213,138 @@ class BalancedNodeSelectionStrategyChannelTest {
         assertThat(channel.getScoresForTesting())
                 .describedAs("Complete follow on request updates scores")
                 .containsExactly(0, 0);
+    }
+
+    @Test
+    void retry_avoids_a_host_that_sent_a_custom_qos_response_when_scores_tie() {
+        set200(chan1);
+        set200(chan2);
+
+        for (int i = 0; i < 20; i++) {
+            Request retried = Request.builder().build();
+            AvoidedHosts avoidedHosts = AvoidedHosts.attach(retried);
+            channel.maybeExecute(endpoint, retried, LimitEnforcement.DEFAULT_ENABLED);
+            avoidedHosts.avoidLastHost();
+            channel.maybeExecute(endpoint, retried, LimitEnforcement.DEFAULT_ENABLED);
+
+            verify(chan1, times(1)).maybeExecute(eq(endpoint), any(), eq(LimitEnforcement.DEFAULT_ENABLED));
+            verify(chan2, times(1)).maybeExecute(eq(endpoint), any(), eq(LimitEnforcement.DEFAULT_ENABLED));
+            clearInvocations(chan1, chan2);
+        }
+    }
+
+    @Test
+    void avoiding_a_host_does_not_affect_scores_or_other_requests() {
+        AtomicBoolean idleHostAccepts = acceptWithImmediateResponse(chan1);
+        AtomicBoolean busyHostAccepts = acceptWithPendingResponse(chan2);
+        send(busyHostAccepts, 1);
+        idleHostAccepts.set(true);
+        busyHostAccepts.set(true);
+
+        Request retried = Request.builder().build();
+        AvoidedHosts avoidedHosts = AvoidedHosts.attach(retried);
+        channel.maybeExecute(endpoint, retried, LimitEnforcement.DEFAULT_ENABLED);
+        channel.maybeExecute(endpoint, retried, LimitEnforcement.DEFAULT_ENABLED);
+        assertThat(channel.getScoresForTesting())
+                .as("without a custom QoS response, the retry goes back to the idle host")
+                .containsExactly(0, 1);
+
+        avoidedHosts.avoidLastHost();
+        assertThat(channel.getScoresForTesting())
+                .as("avoiding a host does not change its score")
+                .containsExactly(0, 1);
+        assertThat(channel.maybeExecute(endpoint, Request.builder().build(), LimitEnforcement.DEFAULT_ENABLED))
+                .isPresent();
+        assertThat(channel.getScoresForTesting())
+                .as("another request still goes to the idle host")
+                .containsExactly(0, 1);
+
+        channel.maybeExecute(endpoint, retried, LimitEnforcement.DEFAULT_ENABLED);
+        assertThat(channel.getScoresForTesting())
+                .as("only the call that got the custom QoS response moves to the busy host")
+                .containsExactly(0, 2);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        // 9 < 0 + 10, so the retry goes to the other host
+        "9, 10",
+        // 11 > 0 + 10, so the retry goes back to the avoided host, which responds immediately
+        "11, 11",
+    })
+    void retry_returns_to_the_avoided_host_only_when_others_are_much_busier(
+            int otherHostInflight, int expectedOtherHostInflight) {
+        AtomicBoolean avoidedHostAccepts = acceptWithImmediateResponse(chan1);
+        AtomicBoolean otherHostAccepts = acceptWithPendingResponse(chan2);
+        send(otherHostAccepts, otherHostInflight);
+
+        Request retried = Request.builder().build();
+        AvoidedHosts avoidedHosts = AvoidedHosts.attach(retried);
+        avoidedHostAccepts.set(true);
+        assertThat(channel.maybeExecute(endpoint, retried, LimitEnforcement.DEFAULT_ENABLED))
+                .isPresent();
+        assertThat(channel.getScoresForTesting())
+                .as("first attempt went to the idle host and completed")
+                .containsExactly(0, otherHostInflight);
+        avoidedHosts.avoidLastHost();
+
+        otherHostAccepts.set(true);
+        assertThat(channel.maybeExecute(endpoint, retried, LimitEnforcement.DEFAULT_ENABLED))
+                .isPresent();
+        assertThat(channel.getScoresForTesting()).containsExactly(0, expectedOtherHostInflight);
+    }
+
+    @Test
+    void retry_skips_a_host_over_the_give_up_threshold_and_still_tries_an_avoided_host() {
+        channel = new BalancedNodeSelectionStrategyChannel(
+                ImmutableList.of(chan1, chan2, chan3), random, clock, new DefaultTaggedMetricRegistry(), "channelName");
+        AtomicBoolean avoidedHostAccepts = acceptWithPendingResponse(chan1);
+        AtomicBoolean refusingHostAccepts = acceptWithPendingResponse(chan2);
+        AtomicBoolean busyHostAccepts = acceptWithPendingResponse(chan3);
+        send(busyHostAccepts, 13);
+        send(refusingHostAccepts, 6);
+
+        Request retried = Request.builder().build();
+        AvoidedHosts avoidedHosts = AvoidedHosts.attach(retried);
+        avoidedHostAccepts.set(true);
+        assertThat(channel.maybeExecute(endpoint, retried, LimitEnforcement.DEFAULT_ENABLED))
+                .isPresent();
+        avoidedHosts.avoidLastHost();
+        send(avoidedHostAccepts, 3);
+        assertThat(channel.getScoresForTesting()).containsExactly(4, 6, 13);
+
+        // For this retry the hosts are ordered 6, 13, then the avoided host at 4 + 10. The host with 6 in flight
+        // refuses and sets the give-up threshold to 12, so the host at 13 is skipped.
+        avoidedHostAccepts.set(true);
+        busyHostAccepts.set(true);
+        assertThat(channel.maybeExecute(endpoint, retried, LimitEnforcement.DEFAULT_ENABLED))
+                .isPresent();
+        assertThat(channel.getScoresForTesting()).containsExactly(5, 6, 13);
+    }
+
+    private static AtomicBoolean acceptWithPendingResponse(LimitedChannel chan) {
+        AtomicBoolean accepts = new AtomicBoolean();
+        when(chan.maybeExecute(any(), any(), eq(LimitEnforcement.DEFAULT_ENABLED)))
+                .thenAnswer(_invocation ->
+                        accepts.get() ? Optional.of(SettableFuture.<Response>create()) : Optional.empty());
+        return accepts;
+    }
+
+    private static AtomicBoolean acceptWithImmediateResponse(LimitedChannel chan) {
+        AtomicBoolean accepts = new AtomicBoolean();
+        when(chan.maybeExecute(any(), any(), eq(LimitEnforcement.DEFAULT_ENABLED)))
+                .thenAnswer(_invocation -> accepts.get() ? http(429) : Optional.empty());
+        return accepts;
+    }
+
+    /** Sends {@code count} new requests while only the given host accepts them. */
+    private void send(AtomicBoolean hostAccepts, int count) {
+        hostAccepts.set(true);
+        for (int i = 0; i < count; i++) {
+            assertThat(channel.maybeExecute(endpoint, Request.builder().build(), LimitEnforcement.DEFAULT_ENABLED))
+                    .isPresent();
+        }
+        hostAccepts.set(false);
     }
 
     private static void set200(LimitedChannel chan) {
