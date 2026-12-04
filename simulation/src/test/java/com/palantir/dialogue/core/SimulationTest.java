@@ -274,6 +274,42 @@ final class SimulationTest {
     }
 
     @SimulationCase
+    public void custom_qos_from_one_node(Strategy strategy) {
+        // Servers can enforce quotas per user on each node, and reject with 'Qos-Due-To: custom' when a user is over
+        // its quota. Here this client's user is over its quota on one node only, so a retry on any other node would
+        // succeed. Custom QoS responses don't affect host scores, and they come back fast, so that node keeps looking
+        // like the best choice for first attempts. The other nodes are busy: each client has about 25 requests in
+        // flight to each of them, while the rejecting node has almost none.
+        servers = servers(
+                SimulationServer.builder()
+                        .serverName("over_quota")
+                        .simulation(simulation)
+                        .handler(h -> h.response(
+                                        _server -> new TestResponse().code(429).withHeader("Qos-Due-To", "custom"))
+                                .responseTime(Duration.ofMillis(1)))
+                        .build(),
+                SimulationServer.builder()
+                        .serverName("normal1")
+                        .simulation(simulation)
+                        .handler(h -> h.response(200).responseTime(Duration.ofMillis(500)))
+                        .build(),
+                SimulationServer.builder()
+                        .serverName("normal2")
+                        .simulation(simulation)
+                        .handler(h -> h.response(200).responseTime(Duration.ofMillis(500)))
+                        .build());
+
+        st = strategy;
+        result = Benchmark.builder()
+                .simulation(simulation)
+                .requestsPerSecond(1000)
+                .sendUntil(Duration.ofMinutes(1))
+                .clients(10, _i -> strategy.getChannel(simulation, servers))
+                .abortAfter(Duration.ofMinutes(10))
+                .run();
+    }
+
+    @SimulationCase
     public void short_outage_on_one_node(Strategy strategy) {
         servers = servers(
                 SimulationServer.builder()
