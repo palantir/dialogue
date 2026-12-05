@@ -40,10 +40,14 @@ public final class PathTemplate {
         this.segments = ImmutableList.copyOf(segments);
         Set<String> seenVariables = Sets.newHashSetWithExpectedSize(this.segments.size());
         for (Segment segment : segments) {
-            if (segment.variable != null) {
-                boolean seen = seenVariables.add(segment.variable);
-                Preconditions.checkArgument(
-                        seen, "Duplicate segment variable names not allowed", SafeArg.of("variable", segment.variable));
+            for (Segment part : segment.parts()) {
+                if (part.variable != null) {
+                    boolean seen = seenVariables.add(part.variable);
+                    Preconditions.checkArgument(
+                            seen,
+                            "Duplicate segment variable names not allowed",
+                            SafeArg.of("variable", part.variable));
+                }
             }
         }
     }
@@ -61,6 +65,8 @@ public final class PathTemplate {
             if (segment.fixed != null) {
                 url.pathSegment(segment.fixed);
             } else {
+                Preconditions.checkState(
+                        segment.composite == null, "Composite segments require fill(ListMultimap, UrlBuilder)");
                 String variableSegment = parameters.get(segment.variable);
                 if (variableSegment == null) {
                     throw new SafeNullPointerException(
@@ -81,6 +87,22 @@ public final class PathTemplate {
                 url.pathSegment(segment.fixed);
             } else if (segment.variable != null) {
                 url.pathSegments(parameters.get(segment.variable));
+            } else if (segment.composite != null) {
+                StringBuilder value = new StringBuilder();
+                for (Segment part : segment.composite) {
+                    if (part.variable != null) {
+                        List<String> values = parameters.get(part.variable);
+                        Preconditions.checkState(
+                                values.size() == 1,
+                                "Composite segment variables require exactly one value",
+                                SafeArg.of("variable", part.variable),
+                                SafeArg.of("size", values.size()));
+                        value.append(values.get(0));
+                    } else {
+                        value.append(part.fixed);
+                    }
+                }
+                url.pathSegment(value.toString());
             }
         }
     }
@@ -98,6 +120,18 @@ public final class PathTemplate {
             return this;
         }
 
+        /**
+         * Adds a single segment made of fixed and variable parts, e.g. {@code {id}.{format}}.
+         *
+         * <p>Composite templates require {@link PathTemplate#fill(ListMultimap, UrlBuilder)}, which generated clients
+         * already use. Each composite variable requires exactly one value; the
+         * {@link PathTemplate#fill(Map, UrlBuilder)} overload remains limited to ordinary segments.
+         */
+        public PathTemplateBuilder composite(Segment... parts) {
+            segments.add(Segment.composite(parts));
+            return this;
+        }
+
         public PathTemplate build() {
             return new PathTemplate(segments);
         }
@@ -111,17 +145,29 @@ public final class PathTemplate {
         @Nullable
         private final String variable;
 
-        private Segment(@Nullable String fixed, @Nullable String variable) {
+        @Nullable
+        private final ImmutableList<Segment> composite;
+
+        private Segment(@Nullable String fixed, @Nullable String variable, @Nullable ImmutableList<Segment> composite) {
             this.fixed = fixed;
             this.variable = variable;
+            this.composite = composite;
         }
 
         public static Segment fixed(String fixed) {
-            return new Segment(fixed, null);
+            return new Segment(fixed, null, null);
         }
 
         public static Segment variable(String variable) {
-            return new Segment(null, variable);
+            return new Segment(null, variable, null);
+        }
+
+        private static Segment composite(Segment... parts) {
+            return new Segment(null, null, ImmutableList.copyOf(parts));
+        }
+
+        private ImmutableList<Segment> parts() {
+            return composite != null ? composite : ImmutableList.of(this);
         }
     }
 }
