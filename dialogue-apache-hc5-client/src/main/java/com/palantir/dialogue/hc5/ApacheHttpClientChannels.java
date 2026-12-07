@@ -22,6 +22,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.io.Closer;
 import com.google.common.net.HostAndPort;
 import com.palantir.conjure.java.api.config.service.BasicCredentials;
+import com.palantir.conjure.java.api.config.service.TlsKeyExchangeMode;
 import com.palantir.conjure.java.client.config.CipherSuites;
 import com.palantir.conjure.java.client.config.ClientConfiguration;
 import com.palantir.dialogue.Channel;
@@ -461,6 +462,8 @@ public final class ApacheHttpClientChannels {
 
             InetSocketAddress socksProxyAddress = getSocksProxyAddress(conf);
             SSLSocketFactory rawSocketFactory = conf.sslSocketFactory();
+            TlsKeyExchangeMode tlsKeyExchangeMode = DialogueTlsKeyExchange.mode(conf);
+            DialogueTlsKeyExchange.checkSupported(tlsKeyExchangeMode, name);
             // TODO(aldexis): replace this by just relying on the provided proxy set in setDefaultConfig below
             DetachedSocketFactory simpleSocketCreator = socksProxyAddress == null
                     ? proxy -> new Socket(proxy == null ? Proxy.NO_PROXY : proxy)
@@ -473,7 +476,8 @@ public final class ApacheHttpClientChannels {
                     MetricRegistries.instrument(conf.taggedMetricRegistry(), rawSocketFactory, name);
             TlsConfig tlsConfig = TlsConfig.custom()
                     .setHandshakeTimeout(handshakeTimeout)
-                    .setSupportedProtocols(TlsProtocols.get())
+                    .setSupportedProtocols(
+                            DialogueTlsKeyExchange.supportedProtocols(TlsProtocols.get(), tlsKeyExchangeMode))
                     .setSupportedCipherSuites(
                             supportedCipherSuites(CipherSuites.allCipherSuites(), rawSocketFactory, name))
                     .build();
@@ -481,7 +485,8 @@ public final class ApacheHttpClientChannels {
                     instrumentedSocketFactory,
                     tlsConfig.getSupportedProtocols(),
                     tlsConfig.getSupportedCipherSuites(),
-                    new InstrumentedHostnameVerifier(new DefaultHostnameVerifier(), name, conf.taggedMetricRegistry()));
+                    new InstrumentedHostnameVerifier(new DefaultHostnameVerifier(), name, conf.taggedMetricRegistry()),
+                    tlsKeyExchangeMode);
 
             InstrumentedDnsResolver instrumentedDnsResolver = new InstrumentedDnsResolver(
                     SystemDefaultDnsResolver.INSTANCE, dnsResolver, name, conf.taggedMetricRegistry());

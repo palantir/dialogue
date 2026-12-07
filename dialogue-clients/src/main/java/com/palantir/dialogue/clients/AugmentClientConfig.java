@@ -17,6 +17,7 @@
 package com.palantir.dialogue.clients;
 
 import com.palantir.conjure.java.api.config.service.ServiceConfiguration;
+import com.palantir.conjure.java.api.config.service.TlsKeyExchangeMode;
 import com.palantir.conjure.java.api.config.service.UserAgent;
 import com.palantir.conjure.java.client.config.ClientConfiguration;
 import com.palantir.conjure.java.client.config.ClientConfigurations;
@@ -72,6 +73,12 @@ interface AugmentClientConfig {
      */
     Optional<Duration> queueTimeout();
 
+    /**
+     * The provided value will only be respected if the corresponding field in {@link ServiceConfiguration}
+     * is absent.
+     */
+    Optional<TlsKeyExchangeMode> tlsKeyExchangeMode();
+
     static ClientConfiguration getClientConf(ServiceConfiguration serviceConfig, AugmentClientConfig augment) {
         TrustContextFactory trustContextFactory = buildTrustContextFactory(augment.securityProvider());
         ClientConfiguration.Builder builder =
@@ -97,6 +104,10 @@ interface AugmentClientConfig {
 
         if (serviceConfig.queueTimeout().isEmpty()) {
             augment.queueTimeout().ifPresent(builder::queueTimeout);
+        }
+
+        if (serviceConfig.tlsKeyExchangeMode().isEmpty()) {
+            augment.tlsKeyExchangeMode().ifPresent(builder::tlsKeyExchangeMode);
         }
 
         return builder.build();

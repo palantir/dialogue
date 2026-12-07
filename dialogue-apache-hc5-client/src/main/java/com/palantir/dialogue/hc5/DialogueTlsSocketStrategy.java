@@ -16,6 +16,7 @@
 
 package com.palantir.dialogue.hc5;
 
+import com.palantir.conjure.java.api.config.service.TlsKeyExchangeMode;
 import com.palantir.logsafe.Preconditions;
 import java.io.IOException;
 import java.net.Socket;
@@ -48,14 +49,18 @@ final class DialogueTlsSocketStrategy implements TlsSocketStrategy {
     private final String[] supportedProtocols;
     private final String[] supportedCipherSuites;
     private final HostnameVerifier hostnameVerifier;
+    private final TlsKeyExchangeMode keyExchangeMode;
 
     DialogueTlsSocketStrategy(
             SSLSocketFactory sslSocketFactory,
             String[] supportedProtocols,
             String[] supportedCipherSuites,
-            HostnameVerifier hostnameVerifier) {
+            HostnameVerifier hostnameVerifier,
+            TlsKeyExchangeMode keyExchangeMode) {
         this.sslSocketFactory = Preconditions.checkNotNull(sslSocketFactory, "SSLSocketFactory is required");
-        this.supportedProtocols = Preconditions.checkNotNull(supportedProtocols, "supportedProtocols is required");
+        this.keyExchangeMode = Preconditions.checkNotNull(keyExchangeMode, "keyExchangeMode is required");
+        this.supportedProtocols = DialogueTlsKeyExchange.supportedProtocols(
+                Preconditions.checkNotNull(supportedProtocols, "supportedProtocols is required"), keyExchangeMode);
         this.supportedCipherSuites =
                 Preconditions.checkNotNull(supportedCipherSuites, "supportedCipherSuites is required");
         this.hostnameVerifier = Preconditions.checkNotNull(hostnameVerifier, "hostnameVerifier is required");
@@ -79,7 +84,7 @@ final class DialogueTlsSocketStrategy implements TlsSocketStrategy {
         sslParameters.setProtocols(supportedProtocols);
         sslParameters.setCipherSuites(supportedCipherSuites);
 
-        DialogueTlsPostQuantumHybridKeyExchange.reorderPostQuantumHybridNamedGroup(sslParameters);
+        DialogueTlsKeyExchange.apply(sslParameters, keyExchangeMode);
 
         // If we want to enable the builtin hostname verification support:
         // sslParameters.setEndpointIdentificationAlgorithm(URIScheme.HTTPS.id);

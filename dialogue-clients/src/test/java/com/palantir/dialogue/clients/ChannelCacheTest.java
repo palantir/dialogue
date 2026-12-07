@@ -21,6 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.palantir.conjure.java.api.config.service.ServiceConfiguration;
+import com.palantir.conjure.java.api.config.service.TlsKeyExchangeMode;
 import com.palantir.conjure.java.dialogue.serde.DefaultConjureRuntime;
 import com.palantir.dialogue.TestConfigurations;
 import com.palantir.dialogue.core.DialogueDnsResolver;
@@ -113,6 +114,59 @@ class ChannelCacheTest {
                 .build());
 
         assertThat(cacheResult).isNotSameAs(cacheResult2);
+    }
+
+    @Test
+    void different_tls_key_exchange_mode_new_instance() {
+        ChannelCache.ApacheCacheEntry cacheResult = cache.getApacheClient(ImmutableApacheClientRequest.builder()
+                .dnsResolver(StubDnsResolver.INSTANCE)
+                .serviceConf(serviceConf)
+                .channelName("channelName")
+                .build());
+
+        ChannelCache.ApacheCacheEntry cacheResult2 = cache.getApacheClient(ImmutableApacheClientRequest.builder()
+                .dnsResolver(StubDnsResolver.INSTANCE)
+                .serviceConf(serviceConf)
+                .channelName("channelName")
+                .tlsKeyExchangeMode(TlsKeyExchangeMode.CLASSICAL)
+                .build());
+
+        ChannelCache.ApacheCacheEntry cacheResult3 = cache.getApacheClient(ImmutableApacheClientRequest.builder()
+                .dnsResolver(StubDnsResolver.INSTANCE)
+                .serviceConf(serviceConf)
+                .channelName("channelName")
+                .tlsKeyExchangeMode(TlsKeyExchangeMode.CLASSICAL)
+                .build());
+
+        assertThat(cacheResult).isNotSameAs(cacheResult2);
+        assertThat(cacheResult2).isSameAs(cacheResult3);
+        assertThat(cacheResult.conf().tlsKeyExchangeMode()).isEmpty();
+        assertThat(cacheResult2.conf().tlsKeyExchangeMode()).contains(TlsKeyExchangeMode.CLASSICAL);
+    }
+
+    @Test
+    void service_tls_key_exchange_mode_takes_precedence_and_evicts() {
+        ChannelCache.ApacheCacheEntry cacheResult = cache.getApacheClient(ImmutableApacheClientRequest.builder()
+                .dnsResolver(StubDnsResolver.INSTANCE)
+                .serviceConf(serviceConf)
+                .channelName("channelName")
+                .tlsKeyExchangeMode(TlsKeyExchangeMode.CLASSICAL)
+                .build());
+
+        ChannelCache.ApacheCacheEntry cacheResult2 = cache.getApacheClient(ImmutableApacheClientRequest.builder()
+                .dnsResolver(StubDnsResolver.INSTANCE)
+                .serviceConf(ServiceConfiguration.builder()
+                        .from(serviceConf)
+                        .tlsKeyExchangeMode(TlsKeyExchangeMode.PREFER_PQ)
+                        .build())
+                .channelName("channelName")
+                .tlsKeyExchangeMode(TlsKeyExchangeMode.CLASSICAL)
+                .build());
+
+        assertThat(cacheResult).isNotSameAs(cacheResult2);
+        assertThat(cache.toString()).contains("apacheCache.size=1");
+        assertThat(cacheResult.conf().tlsKeyExchangeMode()).contains(TlsKeyExchangeMode.CLASSICAL);
+        assertThat(cacheResult2.conf().tlsKeyExchangeMode()).contains(TlsKeyExchangeMode.PREFER_PQ);
     }
 
     @Test

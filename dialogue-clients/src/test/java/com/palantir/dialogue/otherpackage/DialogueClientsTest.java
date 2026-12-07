@@ -25,6 +25,7 @@ import com.palantir.conjure.java.api.config.service.PartialServiceConfiguration;
 import com.palantir.conjure.java.api.config.service.ServiceConfiguration;
 import com.palantir.conjure.java.api.config.service.ServiceConfigurationFactory;
 import com.palantir.conjure.java.api.config.service.ServicesConfigBlock;
+import com.palantir.conjure.java.api.config.service.TlsKeyExchangeMode;
 import com.palantir.conjure.java.api.config.service.UserAgent;
 import com.palantir.conjure.java.api.errors.ConjureErrorParameterFormat;
 import com.palantir.conjure.java.client.config.ClientConfiguration;
@@ -297,6 +298,11 @@ class DialogueClientsTest {
 
         @Override
         public Alternative withMaxNumRetries(int _maxNumRetries) {
+            return this;
+        }
+
+        @Override
+        public Alternative withTlsKeyExchangeMode(TlsKeyExchangeMode _mode) {
             return this;
         }
 
