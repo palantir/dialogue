@@ -104,7 +104,7 @@ class DefaultDialogueDnsResolverTest {
 
         // should resolve from cache
         assertThat(resolver.resolveDetailed(badHost)).hasValue(ImmutableSet.of());
-        assertThat(metrics.failure("CACHED").getCount()).isEqualTo(1);
+        assertThat(metrics.failure("CACHED_EAI_NONAME").getCount()).isEqualTo(1);
     }
 
     @Test

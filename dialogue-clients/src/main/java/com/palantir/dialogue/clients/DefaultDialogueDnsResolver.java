@@ -31,10 +31,16 @@ import java.util.Optional;
 
 final class DefaultDialogueDnsResolver implements DetailedDialogueDnsResolver {
     private static final SafeLogger log = SafeLoggerFactory.get(DefaultDialogueDnsResolver.class);
+    // Shared by every resolver because the JVM caches failed lookups process-wide.
+    private static final NonexistentHostnames NONEXISTENT_HOSTNAMES = new NonexistentHostnames();
 
     private final AddressLookup lookup;
     private final NonexistentHostnames nonexistentHostnames;
     private final ClientDnsMetrics metrics;
+
+    DefaultDialogueDnsResolver(TaggedMetricRegistry registry) {
+        this(InetAddress::getAllByName, NONEXISTENT_HOSTNAMES, registry);
+    }
 
     DefaultDialogueDnsResolver(
             AddressLookup lookup, NonexistentHostnames nonexistentHostnames, TaggedMetricRegistry registry) {
@@ -66,13 +72,8 @@ final class DefaultDialogueDnsResolver implements DetailedDialogueDnsResolver {
                     nonexistentHostnames.add(hostname);
                     yield Optional.of(ImmutableSet.of());
                 }
-                case CACHED -> {
-                    // The JVM caches failed lookups process-wide without their cause, so use the last uncached result.
-                    if (nonexistentHostnames.contains(hostname)) {
-                        yield Optional.of(ImmutableSet.of());
-                    }
-                    yield Optional.empty();
-                }
+                case CACHED_EAI_NONAME -> Optional.of(ImmutableSet.of());
+                case CACHED -> Optional.empty();
                 default -> {
                     nonexistentHostnames.remove(hostname);
                     yield Optional.empty();
@@ -109,6 +110,7 @@ final class DefaultDialogueDnsResolver implements DetailedDialogueDnsResolver {
         EAI_IDN_ENCODE("Parameter string not correctly encoded"),
         EAI_OVERFLOW("Result too large for supplied buffer"),
         CACHED(),
+        CACHED_EAI_NONAME(),
         UNKNOWN();
 
         private final Optional<String> errorMessage;
@@ -127,14 +129,15 @@ final class DefaultDialogueDnsResolver implements DetailedDialogueDnsResolver {
         }
     }
 
-    private static GaiError extractGaiError(UnknownHostException exception, String requestedHostname) {
+    private GaiError extractGaiError(UnknownHostException exception, String requestedHostname) {
         if (exception.getMessage() == null) {
             return GaiError.UNKNOWN;
         }
 
         try {
             if (Objects.equals(requestedHostname, exception.getMessage())) {
-                return GaiError.CACHED;
+                // The JVM caches failed lookups process-wide without their cause, so use the last uncached result.
+                return nonexistentHostnames.contains(requestedHostname) ? GaiError.CACHED_EAI_NONAME : GaiError.CACHED;
             }
 
             for (GaiError error : GaiError.values()) {

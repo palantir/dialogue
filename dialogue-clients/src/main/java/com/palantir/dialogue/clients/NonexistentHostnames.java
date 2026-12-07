@@ -34,7 +34,10 @@ final class NonexistentHostnames {
     }
 
     void remove(String hostname) {
-        hostnames.remove(hostname);
+        // Caffeine's remove allocates even when the key is absent.
+        if (hostnames.contains(hostname)) {
+            hostnames.remove(hostname);
+        }
     }
 
     boolean contains(String hostname) {
