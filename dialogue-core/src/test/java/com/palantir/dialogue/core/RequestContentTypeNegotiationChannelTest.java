@@ -17,6 +17,7 @@
 package com.palantir.dialogue.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.net.HttpHeaders;
@@ -28,12 +29,17 @@ import com.palantir.dialogue.RequestBody;
 import com.palantir.dialogue.Response;
 import com.palantir.dialogue.TestEndpoint;
 import com.palantir.dialogue.TestResponse;
+import com.palantir.logsafe.exceptions.SafeRuntimeException;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Queue;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 
 class RequestContentTypeNegotiationChannelTest {
@@ -43,6 +49,7 @@ class RequestContentTypeNegotiationChannelTest {
     private static final String CBOR = "application/cbor";
     private static final ImmutableList<String> SUPPORTED = ImmutableList.of(SMILE, JSON, CBOR);
 
+    private final Set<String> unencodable = ConcurrentHashMap.newKeySet();
     private final RecordingChannel delegate = new RecordingChannel();
     private final EndpointChannel channel = RequestContentTypeNegotiationChannel.create(delegate, TestEndpoint.POST);
 
@@ -105,6 +112,49 @@ class RequestContentTypeNegotiationChannelTest {
     }
 
     @Test
+    void resendsOriginalWhenNegotiatedBodyCannotBeEncoded() {
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
+        delegate.fail(() -> {
+            unencodable.add(SMILE);
+            return new SafeRuntimeException("Failed to encode request body");
+        });
+        TestResponse resent = new TestResponse();
+        delegate.respond(resent);
+        delegate.respond(new TestResponse());
+
+        execute(request());
+        assertThat(execute(request())).isSameAs(resent);
+        execute(request());
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE, JSON, JSON);
+    }
+
+    @Test
+    void propagatesOtherFailuresOfNegotiatedBody() {
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
+        IOException failure = new IOException("Connection reset");
+        delegate.fail(() -> failure);
+
+        execute(request());
+        assertThatThrownBy(() -> execute(request())).hasRootCause(failure);
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE);
+    }
+
+    @Test
+    void doesNotResendWhenOriginalFailsAfterUnsupportedMediaType() {
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
+        delegate.respond(new TestResponse().code(415));
+        IOException failure = new IOException("Connection reset");
+        delegate.fail(() -> {
+            unencodable.add(SMILE);
+            return failure;
+        });
+
+        execute(request());
+        assertThatThrownBy(() -> execute(request())).hasRootCause(failure);
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE, JSON);
+    }
+
+    @Test
     void doesNotNegotiateWithExplicitContentTypeHeader() {
         delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
         delegate.respond(new TestResponse());
@@ -128,7 +178,7 @@ class RequestContentTypeNegotiationChannelTest {
     @Test
     void parseAccept() {
         assertThat(RequestContentTypeNegotiationChannel.parseAccept(
-                        ImmutableList.of("application/json, application/x-jackson-smile ;q=1", " ,text/*", "*/*")))
+                        "application/json, application/x-jackson-smile ;q=1, ,text/*, */*"))
                 .containsExactly(JSON, SMILE);
     }
 
@@ -136,11 +186,11 @@ class RequestContentTypeNegotiationChannelTest {
         return Futures.getUnchecked(channel.execute(request));
     }
 
-    private static Request request() {
+    private Request request() {
         return Request.builder().body(new NegotiableBody(JSON, true)).build();
     }
 
-    private static final class NegotiableBody implements RequestBody {
+    private final class NegotiableBody implements RequestBody {
         private final String contentType;
         private final boolean repeatable;
 
@@ -169,7 +219,9 @@ class RequestContentTypeNegotiationChannelTest {
 
         @Override
         public Optional<RequestBody> withContentType(String value) {
-            return SUPPORTED.contains(value) ? Optional.of(new NegotiableBody(value, repeatable)) : Optional.empty();
+            return SUPPORTED.contains(value) && !unencodable.contains(value)
+                    ? Optional.of(new NegotiableBody(value, repeatable))
+                    : Optional.empty();
         }
 
         @Override
@@ -177,17 +229,21 @@ class RequestContentTypeNegotiationChannelTest {
     }
 
     private static final class RecordingChannel implements EndpointChannel {
-        private final Queue<Response> responses = new ArrayDeque<>();
+        private final Queue<Supplier<ListenableFuture<Response>>> responses = new ArrayDeque<>();
         private final List<String> sentContentTypes = new ArrayList<>();
 
         void respond(Response response) {
-            responses.add(response);
+            responses.add(() -> Futures.immediateFuture(response));
+        }
+
+        void fail(Supplier<Throwable> failure) {
+            responses.add(() -> Futures.immediateFailedFuture(failure.get()));
         }
 
         @Override
         public ListenableFuture<Response> execute(Request request) {
             sentContentTypes.add(request.body().orElseThrow().contentType());
-            return Futures.immediateFuture(responses.remove());
+            return responses.remove().get();
         }
     }
 }

@@ -16,6 +16,7 @@
 
 package com.palantir.conjure.java.dialogue.serde;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.CaffeineSpec;
 import com.github.benmanes.caffeine.cache.LoadingCache;
@@ -51,6 +52,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import org.jspecify.annotations.Nullable;
 
 /** Package private internal API. */
 final class ConjureBodySerDe implements BodySerDe {
@@ -212,9 +214,11 @@ final class ConjureBodySerDe implements BodySerDe {
         private final ImmutableList<EncodingSerializerContainer<T>> encodings;
 
         private final ImmutableList<String> supportedContentTypes;
+        private final TypeMarker<T> token;
 
         EncodingSerializerRegistry(
                 Encoding defaultEncoding, List<Encoding> encodingsSortedByWeight, TypeMarker<T> token) {
+            this.token = token;
             this.defaultEncoding = EncodingSerializerContainer.eager(defaultEncoding, token);
             this.encodings = encodingsSortedByWeight.stream()
                     .map(encoding -> encoding.equals(defaultEncoding)
@@ -234,15 +238,17 @@ final class ConjureBodySerDe implements BodySerDe {
             return new EncodedRequestBody<>(this, defaultEncoding, value);
         }
 
+        /** Returns the container for {@code contentType}, or null if it is unknown or cannot encode this type. */
         @SuppressWarnings("ForLoopReplaceableByForEach") // performance sensitive code avoids iterator allocation
-        Optional<EncodingSerializerContainer<T>> container(String contentType) {
+        @Nullable
+        EncodingSerializerContainer<T> container(String contentType) {
             for (int i = 0; i < encodings.size(); i++) {
                 EncodingSerializerContainer<T> container = encodings.get(i);
                 if (container.encoding.getContentType().equals(contentType)) {
-                    return Optional.of(container);
+                    return container.encodable ? container : null;
                 }
             }
-            return Optional.empty();
+            return null;
         }
     }
 
@@ -260,7 +266,20 @@ final class ConjureBodySerDe implements BodySerDe {
 
         @Override
         public void writeTo(OutputStream output) throws IOException {
-            encoding.serializer().serialize(value, output);
+            if (encoding == registry.defaultEncoding) {
+                encoding.serializer().serialize(value, output);
+                return;
+            }
+            try {
+                encoding.serializer().serialize(value, output);
+            } catch (JsonProcessingException | RuntimeException e) {
+                // Some values can only be written as the default encoding, for example SMILE and CBOR cannot write
+                // raw values. Stop offering this encoding for the type so the caller can resend in the default one.
+                // Failures writing to the output stream are rethrown as they are, the encoding is not at fault.
+                encoding.markUnencodable(registry.token);
+                throw new SafeRuntimeException(
+                        "Failed to encode request body", e, SafeArg.of("contentType", contentType()));
+            }
         }
 
         @Override
@@ -280,9 +299,11 @@ final class ConjureBodySerDe implements BodySerDe {
 
         @Override
         public Optional<RequestBody> withContentType(String contentType) {
-            return registry.container(contentType)
-                    .map(container ->
-                            container == encoding ? this : new EncodedRequestBody<>(registry, container, value));
+            EncodingSerializerContainer<T> container = registry.container(contentType);
+            if (container == null) {
+                return Optional.empty();
+            }
+            return Optional.of(container == encoding ? this : new EncodedRequestBody<>(registry, container, value));
         }
 
         @Override
@@ -298,12 +319,27 @@ final class ConjureBodySerDe implements BodySerDe {
 
     private static final class EncodingSerializerContainer<T> {
 
+        private static final SafeLogger log = SafeLoggerFactory.get(EncodingSerializerContainer.class);
+
         private final Encoding encoding;
         private final Supplier<Encoding.Serializer<T>> serializer;
+
+        /** Cleared once this encoding fails to write a value of the type, which only happens to some values. */
+        private volatile boolean encodable = true;
 
         private EncodingSerializerContainer(Encoding encoding, Supplier<Encoding.Serializer<T>> serializer) {
             this.encoding = encoding;
             this.serializer = serializer;
+        }
+
+        void markUnencodable(TypeMarker<T> token) {
+            if (encodable) {
+                encodable = false;
+                log.info(
+                        "Failed to encode a request body, it will be sent in the default encoding from now on",
+                        SafeArg.of("contentType", encoding.getContentType()),
+                        SafeArg.of("type", token));
+            }
         }
 
         static <T> EncodingSerializerContainer<T> eager(Encoding encoding, TypeMarker<T> token) {

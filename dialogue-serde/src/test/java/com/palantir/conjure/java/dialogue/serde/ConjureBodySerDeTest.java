@@ -22,6 +22,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.util.RawValue;
 import com.google.common.collect.ImmutableList;
 import com.palantir.conjure.java.api.errors.ErrorType;
 import com.palantir.conjure.java.api.errors.RemoteException;
@@ -31,6 +32,7 @@ import com.palantir.conjure.java.serialization.ObjectMappers;
 import com.palantir.dialogue.BinaryRequestBody;
 import com.palantir.dialogue.BodySerDe;
 import com.palantir.dialogue.RequestBody;
+import com.palantir.dialogue.Serializer;
 import com.palantir.dialogue.TestResponse;
 import com.palantir.dialogue.TypeMarker;
 import com.palantir.logsafe.Preconditions;
@@ -39,8 +41,10 @@ import com.palantir.logsafe.exceptions.SafeRuntimeException;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -141,6 +145,37 @@ public class ConjureBodySerDeTest {
                 .isEqualTo("test");
         assertThat(smile.withContentType("application/json").orElseThrow().contentType())
                 .isEqualTo("application/json");
+    }
+
+    @Test
+    public void testRequestBodyStopsOfferingEncodingThatFailsToWriteValue() throws IOException {
+        TypeMarker<Map<String, Object>> type = new TypeMarker<>() {};
+        Serializer<Map<String, Object>> serializer =
+                DefaultConjureRuntime.builder().build().bodySerDe().serializer(type);
+        RequestBody body = serializer.serialize(Map.of("raw", new RawValue("1")));
+
+        // A failure writing to the stream is not the encoding's fault
+        RequestBody plainSmile = serializer
+                .serialize(Map.of("plain", 1))
+                .withContentType("application/x-jackson-smile")
+                .orElseThrow();
+        assertThatThrownBy(() -> plainSmile.writeTo(new FailingOutputStream())).isInstanceOf(IOException.class);
+        assertThat(body.withContentType("application/x-jackson-smile")).isPresent();
+
+        RequestBody smile = body.withContentType("application/x-jackson-smile").orElseThrow();
+
+        // SMILE cannot write raw values
+        assertThatThrownBy(() -> smile.writeTo(new ByteArrayOutputStream()))
+                .isInstanceOf(SafeRuntimeException.class)
+                .hasMessageContaining("Failed to encode request body");
+        assertThat(body.withContentType("application/x-jackson-smile")).isEmpty();
+        assertThat(serializer.serialize(Map.of("plain", 1)).withContentType("application/x-jackson-smile"))
+                .isEmpty();
+        assertThat(body.withContentType("application/cbor")).isPresent();
+
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        body.writeTo(bytes);
+        assertThat(bytes.toString(StandardCharsets.UTF_8)).isEqualTo("{\"raw\":1}");
     }
 
     @Test
@@ -348,6 +383,13 @@ public class ConjureBodySerDeTest {
         @Override
         public String toString() {
             return "StubEncoding{" + contentType + '}';
+        }
+    }
+
+    private static final class FailingOutputStream extends OutputStream {
+        @Override
+        public void write(int _value) throws IOException {
+            throw new IOException("Broken pipe");
         }
     }
 }
