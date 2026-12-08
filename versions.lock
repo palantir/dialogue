@@ -72,7 +72,7 @@ com.palantir.safe-logging:preconditions:3.22.0 (20 constraints: 04459a2b)
 
 com.palantir.safe-logging:safe-logging:3.22.0 (19 constraints: 6036662d)
 
-com.palantir.safethreadlocalrandom:safe-thread-local-random:0.16.0 (1 constraints: 3905353b)
+com.palantir.safethreadlocalrandom:safe-thread-local-random:0.17.0 (1 constraints: 3a05383b)
 
 com.palantir.tokens:auth-tokens:4.15.0 (3 constraints: 1e280b8d)
 
