@@ -17,6 +17,7 @@
 package com.palantir.dialogue.hc5;
 
 import com.palantir.conjure.java.api.config.service.TlsKeyExchangeMode;
+import com.palantir.conjure.java.client.config.TlsKeyExchangeModes;
 import com.palantir.logsafe.Preconditions;
 import java.io.IOException;
 import java.net.Socket;
@@ -59,7 +60,7 @@ final class DialogueTlsSocketStrategy implements TlsSocketStrategy {
             TlsKeyExchangeMode keyExchangeMode) {
         this.sslSocketFactory = Preconditions.checkNotNull(sslSocketFactory, "SSLSocketFactory is required");
         this.keyExchangeMode = Preconditions.checkNotNull(keyExchangeMode, "keyExchangeMode is required");
-        this.supportedProtocols = DialogueTlsKeyExchange.supportedProtocols(
+        this.supportedProtocols = TlsKeyExchangeModes.supportedProtocols(
                 Preconditions.checkNotNull(supportedProtocols, "supportedProtocols is required"), keyExchangeMode);
         this.supportedCipherSuites =
                 Preconditions.checkNotNull(supportedCipherSuites, "supportedCipherSuites is required");
@@ -84,7 +85,7 @@ final class DialogueTlsSocketStrategy implements TlsSocketStrategy {
         sslParameters.setProtocols(supportedProtocols);
         sslParameters.setCipherSuites(supportedCipherSuites);
 
-        DialogueTlsKeyExchange.apply(sslParameters, keyExchangeMode);
+        TlsKeyExchangeModes.apply(sslParameters, keyExchangeMode);
 
         // If we want to enable the builtin hostname verification support:
         // sslParameters.setEndpointIdentificationAlgorithm(URIScheme.HTTPS.id);

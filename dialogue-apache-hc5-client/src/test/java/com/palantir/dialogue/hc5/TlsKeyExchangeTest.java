@@ -28,20 +28,20 @@ import com.palantir.dialogue.Request;
 import com.palantir.dialogue.Response;
 import com.palantir.dialogue.TestConfigurations;
 import com.palantir.dialogue.TestEndpoint;
-import com.palantir.logsafe.exceptions.SafeIllegalArgumentException;
 import com.palantir.logsafe.exceptions.SafeIllegalStateException;
 import io.undertow.Undertow;
 import io.undertow.server.handlers.ResponseCodeHandler;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,7 +52,6 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
-import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
@@ -63,10 +62,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
-final class DialogueTlsKeyExchangeTest {
+/**
+ * Verifies that Dialogue clients apply the configured {@link TlsKeyExchangeMode} to their TLS connections. The mode
+ * itself is implemented, and unit tested, by {@link com.palantir.conjure.java.client.config.TlsKeyExchangeModes}.
+ */
+final class TlsKeyExchangeTest {
 
-    private static final String HYBRID = DialogueTlsKeyExchange.X25519MLKEM768;
-    private static final String SECP256R1_MLKEM768 = "SecP256r1MLKEM768";
+    private static final String HYBRID = "X25519MLKEM768";
 
     // IANA TLS Supported Groups registry values.
     private static final int X25519_ID = 0x001D;
@@ -78,188 +80,6 @@ final class DialogueTlsKeyExchangeTest {
     private static final int SUPPORTED_GROUPS_EXTENSION = 10;
     private static final int SUPPORTED_VERSIONS_EXTENSION = 43;
     private static final int KEY_SHARE_EXTENSION = 51;
-
-    @Test
-    void preferPqNamedGroups_putsHybridThenX25519First() {
-        assertThat(DialogueTlsKeyExchange.preferPqNamedGroups(new String[] {"secp256r1", "x25519", HYBRID, "x448"}))
-                .containsExactly(HYBRID, "x25519", "secp256r1", "x448");
-    }
-
-    @Test
-    void preferPqNamedGroups_addsMissingGroups() {
-        assertThat(DialogueTlsKeyExchange.preferPqNamedGroups(new String[] {"secp256r1"}))
-                .containsExactly(HYBRID, "x25519", "secp256r1");
-        assertThat(DialogueTlsKeyExchange.preferPqNamedGroups(new String[0])).containsExactly(HYBRID, "x25519");
-    }
-
-    @Test
-    void preferPqNamedGroups_keepsOtherHybridGroupsInOrder() {
-        assertThat(DialogueTlsKeyExchange.preferPqNamedGroups(
-                        new String[] {"secp256r1", SECP256R1_MLKEM768, "x25519", HYBRID}))
-                .containsExactly(HYBRID, "x25519", "secp256r1", SECP256R1_MLKEM768);
-    }
-
-    @Test
-    void preferPqNamedGroups_isCaseInsensitive() {
-        assertThat(DialogueTlsKeyExchange.preferPqNamedGroups(new String[] {"X25519", "x25519mlkem768", "secp256r1"}))
-                .containsExactly(HYBRID, "x25519", "secp256r1");
-    }
-
-    @Test
-    void classicalNamedGroups_removesAllHybridGroups() {
-        assertThat(DialogueTlsKeyExchange.classicalNamedGroups(
-                        new String[] {SECP256R1_MLKEM768, "x25519", "x25519mlkem768", "secp256r1"}))
-                .containsExactly("x25519", "secp256r1");
-    }
-
-    @Test
-    void classicalNamedGroups_noOpWhenAbsent() {
-        assertThat(DialogueTlsKeyExchange.classicalNamedGroups(new String[] {"x25519", "secp256r1"}))
-                .containsExactly("x25519", "secp256r1");
-    }
-
-    @Test
-    void apply_preferPq_putsHybridThenX25519First() throws SSLHandshakeException {
-        SSLParameters parameters = parametersWithNamedGroups("secp256r1", "x25519");
-        DialogueTlsKeyExchange.apply(parameters, TlsKeyExchangeMode.PREFER_PQ);
-        assertThat(DialogueTlsKeyExchange.getNamedGroups(parameters)).containsExactly(HYBRID, "x25519", "secp256r1");
-    }
-
-    @Test
-    void apply_preferPq_leavesUnsetNamedGroupsUnset() throws SSLHandshakeException {
-        // Doesn't require JDK 20+: a new SSLParameters has no named groups, and older runtimes also report null.
-        SSLParameters parameters = new SSLParameters();
-        DialogueTlsKeyExchange.apply(parameters, TlsKeyExchangeMode.PREFER_PQ);
-        assertThat(DialogueTlsKeyExchange.getNamedGroups(parameters)).isNull();
-    }
-
-    @Test
-    void apply_classical_removesHybridGroups() throws SSLHandshakeException {
-        SSLParameters parameters = parametersWithNamedGroups(HYBRID, "x25519", "secp256r1");
-        DialogueTlsKeyExchange.apply(parameters, TlsKeyExchangeMode.CLASSICAL);
-        assertThat(DialogueTlsKeyExchange.getNamedGroups(parameters)).containsExactly("x25519", "secp256r1");
-    }
-
-    @Test
-    void apply_classical_throwsWithOnlyHybridGroups() {
-        SSLParameters parameters = parametersWithNamedGroups(HYBRID, SECP256R1_MLKEM768);
-        assertThatThrownBy(() -> DialogueTlsKeyExchange.apply(parameters, TlsKeyExchangeMode.CLASSICAL))
-                .isInstanceOf(SSLHandshakeException.class)
-                .hasMessageContaining("CLASSICAL");
-    }
-
-    @Test
-    void apply_classical_leavesUnsetNamedGroupsUnset() throws SSLHandshakeException {
-        SSLParameters parameters = new SSLParameters();
-        DialogueTlsKeyExchange.apply(parameters, TlsKeyExchangeMode.CLASSICAL);
-        assertThat(DialogueTlsKeyExchange.getNamedGroups(parameters)).isNull();
-    }
-
-    @Test
-    void strictPqNamedGroups_putsHybridFirstAndKeepsOtherHybridGroups() {
-        assertThat(DialogueTlsKeyExchange.strictPqNamedGroups(
-                        new String[] {"x25519", SECP256R1_MLKEM768, "secp256r1", "x25519mlkem768", "ffdhe2048"}))
-                .containsExactly(HYBRID, SECP256R1_MLKEM768);
-    }
-
-    @Test
-    void strictPqNamedGroups_addsHybridGroup() {
-        assertThat(DialogueTlsKeyExchange.strictPqNamedGroups(new String[] {"x25519", "secp256r1"}))
-                .containsExactly(HYBRID);
-        assertThat(DialogueTlsKeyExchange.strictPqNamedGroups(new String[0])).containsExactly(HYBRID);
-    }
-
-    @Test
-    void apply_strictPq_putsHybridFirstAndKeepsOtherHybridGroups() throws SSLHandshakeException {
-        SSLParameters parameters =
-                parametersWithNamedGroups("x25519", "secp256r1mlkem768", "secp256r1", HYBRID, "ffdhe2048");
-        DialogueTlsKeyExchange.apply(parameters, TlsKeyExchangeMode.STRICT_PQ);
-        assertThat(DialogueTlsKeyExchange.getNamedGroups(parameters)).containsExactly(HYBRID, "secp256r1mlkem768");
-    }
-
-    @Test
-    void apply_strictPq_addsHybridGroupWhenJvmExcludesIt() throws SSLHandshakeException {
-        SSLParameters parameters = parametersWithNamedGroups("x25519", "secp256r1");
-        DialogueTlsKeyExchange.apply(parameters, TlsKeyExchangeMode.STRICT_PQ);
-        assertThat(DialogueTlsKeyExchange.getNamedGroups(parameters)).containsExactly(HYBRID);
-    }
-
-    @Test
-    void apply_strictPq_setsHybridGroupWhenNamedGroupsUnset() throws SSLHandshakeException {
-        assumeNamedGroupsSupported();
-        SSLParameters parameters = new SSLParameters();
-        DialogueTlsKeyExchange.apply(parameters, TlsKeyExchangeMode.STRICT_PQ);
-        assertThat(DialogueTlsKeyExchange.getNamedGroups(parameters)).containsExactly(HYBRID);
-    }
-
-    @Test
-    void supportedProtocols_strictPq_restrictsToTls13() {
-        assertThat(DialogueTlsKeyExchange.supportedProtocols(
-                        new String[] {"TLSv1.3", "TLSv1.2"}, TlsKeyExchangeMode.STRICT_PQ))
-                .containsExactly("TLSv1.3");
-    }
-
-    @Test
-    void supportedProtocols_strictPq_throwsWithoutTls13() {
-        assertThatThrownBy(() -> DialogueTlsKeyExchange.supportedProtocols(
-                        new String[] {"TLSv1.2"}, TlsKeyExchangeMode.STRICT_PQ))
-                .isInstanceOf(SafeIllegalArgumentException.class);
-    }
-
-    @ParameterizedTest
-    @EnumSource(
-            value = TlsKeyExchangeMode.class,
-            names = {"PREFER_PQ", "CLASSICAL"})
-    void supportedProtocols_otherModes_unchanged(TlsKeyExchangeMode mode) {
-        assertThat(DialogueTlsKeyExchange.supportedProtocols(new String[] {"TLSv1.3", "TLSv1.2"}, mode))
-                .containsExactly("TLSv1.3", "TLSv1.2");
-    }
-
-    /** The test JVM doesn't set jdk.tls.namedGroups, so its defaults include the hybrid group iff the JDK has it. */
-    @Test
-    void probeX25519MlKem768Support_matchesJvmDefaults() {
-        String[] defaults =
-                DialogueTlsKeyExchange.getNamedGroups(SslSocketFactories.createSslContext(TestConfigurations.SSL_CONFIG)
-                        .getDefaultSSLParameters());
-        boolean enabledByDefault =
-                defaults != null && Arrays.stream(defaults).anyMatch(group -> group.equalsIgnoreCase(HYBRID));
-        assertThat(DialogueTlsKeyExchange.probeX25519MlKem768Support()).isEqualTo(enabledByDefault);
-    }
-
-    @Test
-    void offersNamedGroup_falseForTruncatedOrUnexpectedRecords() {
-        assertThat(DialogueTlsKeyExchange.offersNamedGroup(ByteBuffer.allocate(0), X25519MLKEM768_ID))
-                .isFalse();
-        // A handshake record header, truncated before the ClientHello.
-        assertThat(DialogueTlsKeyExchange.offersNamedGroup(
-                        ByteBuffer.wrap(new byte[] {22, 3, 1, 0, 10, 1}), X25519MLKEM768_ID))
-                .isFalse();
-        // An alert record.
-        assertThat(DialogueTlsKeyExchange.offersNamedGroup(
-                        ByteBuffer.wrap(new byte[] {21, 3, 3, 0, 2, 2, 40}), X25519MLKEM768_ID))
-                .isFalse();
-    }
-
-    @Test
-    void checkSupported_strictPq_throwsWithoutJdkSupport() {
-        assertThatThrownBy(() -> DialogueTlsKeyExchange.checkSupported(TlsKeyExchangeMode.STRICT_PQ, "test", false))
-                .isInstanceOf(SafeIllegalStateException.class)
-                .hasMessageContaining("STRICT_PQ");
-    }
-
-    @ParameterizedTest
-    @EnumSource(
-            value = TlsKeyExchangeMode.class,
-            names = {"PREFER_PQ", "CLASSICAL"})
-    void checkSupported_otherModes_allowMissingJdkSupport(TlsKeyExchangeMode mode) {
-        DialogueTlsKeyExchange.checkSupported(mode, "test", false);
-    }
-
-    @ParameterizedTest
-    @EnumSource(TlsKeyExchangeMode.class)
-    void checkSupported_allModes_acceptJdkSupport(TlsKeyExchangeMode mode) {
-        DialogueTlsKeyExchange.checkSupported(mode, "test", true);
-    }
 
     @Test
     void upgrade_classical_removesHybridGroup() throws IOException {
@@ -280,8 +100,7 @@ final class DialogueTlsKeyExchangeTest {
             try (Socket plain = new Socket(InetAddress.getLoopbackAddress(), port);
                     SSLSocket upgraded = strategy.upgrade(plain, "localhost", port, null, null)) {
                 assertThat(upgraded.getSession().isValid()).isTrue();
-                assertThat(DialogueTlsKeyExchange.getNamedGroups(upgraded.getSSLParameters()))
-                        .containsExactly("x25519", "secp256r1");
+                assertThat(getNamedGroups(upgraded.getSSLParameters())).containsExactly("x25519", "secp256r1");
             }
         } finally {
             undertow.stop();
@@ -407,21 +226,6 @@ final class DialogueTlsKeyExchangeTest {
     }
 
     @Test
-    void mode_defaultsToPreferPq() {
-        ClientConfiguration conf = TestConfigurations.create("https://localhost");
-        assertThat(conf.tlsKeyExchangeMode()).isEmpty();
-        assertThat(DialogueTlsKeyExchange.DEFAULT_MODE).isEqualTo(TlsKeyExchangeMode.PREFER_PQ);
-        assertThat(DialogueTlsKeyExchange.mode(conf)).isEqualTo(DialogueTlsKeyExchange.DEFAULT_MODE);
-        for (TlsKeyExchangeMode mode : TlsKeyExchangeMode.values()) {
-            assertThat(DialogueTlsKeyExchange.mode(ClientConfiguration.builder()
-                            .from(conf)
-                            .tlsKeyExchangeMode(mode)
-                            .build()))
-                    .isEqualTo(mode);
-        }
-    }
-
-    @Test
     void clientBuilder_strictPq_buildsWhenJvmExcludesHybridGroup() throws IOException {
         assumeHybridGroupEnabledByDefault();
         ApacheHttpClientChannels.clientBuilder()
@@ -433,7 +237,7 @@ final class DialogueTlsKeyExchangeTest {
 
     @Test
     void clientBuilder_strictPq_failsWithoutJdkSupport() {
-        assumeThat(DialogueTlsKeyExchange.probeX25519MlKem768Support()).isFalse();
+        assumeHybridGroupDisabledByDefault();
         ClientConfiguration conf = ClientConfiguration.builder()
                 .from(TestConfigurations.create("https://localhost"))
                 .tlsKeyExchangeMode(TlsKeyExchangeMode.STRICT_PQ)
@@ -579,7 +383,7 @@ final class DialogueTlsKeyExchangeTest {
                 sslContext.getServerSocketFactory().createServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             if (serverNamedGroups != null) {
                 SSLParameters serverParameters = server.getSSLParameters();
-                DialogueTlsKeyExchange.setNamedGroups(serverParameters, serverNamedGroups);
+                setNamedGroups(serverParameters, serverNamedGroups);
                 server.setSSLParameters(serverParameters);
             }
             Future<?> serverHandshake = executor.submit(() -> {
@@ -607,10 +411,48 @@ final class DialogueTlsKeyExchangeTest {
     /** Skips the current test unless the JVM's default named groups include the hybrid group (JEP 527). */
     private static void assumeHybridGroupEnabledByDefault() {
         assumeNamedGroupsSupported();
-        String[] defaults =
-                DialogueTlsKeyExchange.getNamedGroups(SslSocketFactories.createSslContext(TestConfigurations.SSL_CONFIG)
-                        .getDefaultSSLParameters());
+        String[] defaults = getNamedGroups(SslSocketFactories.createSslContext(TestConfigurations.SSL_CONFIG)
+                .getDefaultSSLParameters());
         assumeThat(defaults).isNotNull().anySatisfy(group -> assertThat(group).isEqualToIgnoringCase(HYBRID));
+    }
+
+    /**
+     * Skips the current test if the JVM's default named groups include the hybrid group, so it only runs on JDKs that
+     * do not implement X25519MLKEM768 (or on which it cannot be configured).
+     */
+    private static void assumeHybridGroupDisabledByDefault() {
+        String[] defaults = getNamedGroups(SslSocketFactories.createSslContext(TestConfigurations.SSL_CONFIG)
+                .getDefaultSSLParameters());
+        if (defaults != null) {
+            assumeThat(defaults).noneSatisfy(group -> assertThat(group).isEqualToIgnoringCase(HYBRID));
+        }
+    }
+
+    /**
+     * Invokes {@code SSLParameters#getNamedGroups}, returning null if the runtime does not support it. The method was
+     * added in JDK 20, but tests compile against release 17.
+     */
+    private static String @Nullable [] getNamedGroups(SSLParameters parameters) {
+        Method method;
+        try {
+            method = SSLParameters.class.getMethod("getNamedGroups");
+        } catch (NoSuchMethodException e) {
+            return null;
+        }
+        try {
+            return (String[]) method.invoke(parameters);
+        } catch (IllegalAccessException | InvocationTargetException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Invokes {@code SSLParameters#setNamedGroups}, which was added in JDK 20. */
+    private static void setNamedGroups(SSLParameters parameters, String[] namedGroups) {
+        try {
+            SSLParameters.class.getMethod("setNamedGroups", String[].class).invoke(parameters, (Object) namedGroups);
+        } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** Parses a ClientHello handshake message into its extensions, keyed by extension type. */
@@ -673,18 +515,10 @@ final class DialogueTlsKeyExchangeTest {
         try (SSLSocket unconnected =
                 (SSLSocket) SslSocketFactories.createSslSocketFactory(TestConfigurations.SSL_CONFIG)
                         .createSocket()) {
-            assumeThat(DialogueTlsKeyExchange.getNamedGroups(unconnected.getSSLParameters()))
-                    .isNotNull();
+            assumeThat(getNamedGroups(unconnected.getSSLParameters())).isNotNull();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-    }
-
-    private static SSLParameters parametersWithNamedGroups(String... namedGroups) {
-        assumeNamedGroupsSupported();
-        SSLParameters parameters = new SSLParameters();
-        DialogueTlsKeyExchange.setNamedGroups(parameters, namedGroups);
-        return parameters;
     }
 
     /**
@@ -707,7 +541,7 @@ final class DialogueTlsKeyExchangeTest {
             }
             SSLSocket sslSocket = (SSLSocket) socket;
             SSLParameters parameters = sslSocket.getSSLParameters();
-            DialogueTlsKeyExchange.setNamedGroups(parameters, namedGroups);
+            setNamedGroups(parameters, namedGroups);
             sslSocket.setSSLParameters(parameters);
             return sslSocket;
         }

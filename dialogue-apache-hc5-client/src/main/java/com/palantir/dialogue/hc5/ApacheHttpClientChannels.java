@@ -25,6 +25,7 @@ import com.palantir.conjure.java.api.config.service.BasicCredentials;
 import com.palantir.conjure.java.api.config.service.TlsKeyExchangeMode;
 import com.palantir.conjure.java.client.config.CipherSuites;
 import com.palantir.conjure.java.client.config.ClientConfiguration;
+import com.palantir.conjure.java.client.config.TlsKeyExchangeModes;
 import com.palantir.dialogue.Channel;
 import com.palantir.dialogue.blocking.BlockingChannel;
 import com.palantir.dialogue.blocking.BlockingChannelAdapter;
@@ -462,8 +463,8 @@ public final class ApacheHttpClientChannels {
 
             InetSocketAddress socksProxyAddress = getSocksProxyAddress(conf);
             SSLSocketFactory rawSocketFactory = conf.sslSocketFactory();
-            TlsKeyExchangeMode tlsKeyExchangeMode = DialogueTlsKeyExchange.mode(conf);
-            DialogueTlsKeyExchange.checkSupported(tlsKeyExchangeMode, name);
+            TlsKeyExchangeMode tlsKeyExchangeMode = TlsKeyExchangeModes.mode(conf);
+            TlsKeyExchangeModes.checkSupported(tlsKeyExchangeMode, name);
             // TODO(aldexis): replace this by just relying on the provided proxy set in setDefaultConfig below
             DetachedSocketFactory simpleSocketCreator = socksProxyAddress == null
                     ? proxy -> new Socket(proxy == null ? Proxy.NO_PROXY : proxy)
@@ -477,7 +478,7 @@ public final class ApacheHttpClientChannels {
             TlsConfig tlsConfig = TlsConfig.custom()
                     .setHandshakeTimeout(handshakeTimeout)
                     .setSupportedProtocols(
-                            DialogueTlsKeyExchange.supportedProtocols(TlsProtocols.get(), tlsKeyExchangeMode))
+                            TlsKeyExchangeModes.supportedProtocols(TlsProtocols.get(), tlsKeyExchangeMode))
                     .setSupportedCipherSuites(
                             supportedCipherSuites(CipherSuites.allCipherSuites(), rawSocketFactory, name))
                     .build();
