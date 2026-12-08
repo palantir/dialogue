@@ -317,32 +317,34 @@ clients there use classical key exchange.
 The default is `PREFER_PQ`. A future release may tighten the default to `STRICT_PQ`, so clients that need classical key
 exchange should configure `CLASSICAL` explicitly.
 
-The mode can be configured for a single service in its service configuration, for example in a `ServicesConfigBlock`:
+The mode can be configured for all services, and for a single service, in a `ServicesConfigBlock`. A mode configured
+for a service takes precedence over the mode configured for all services:
 
 ```yaml
+# Applies to every service without its own mode.
+tls-key-exchange-mode: CLASSICAL
 services:
   my-service:
     uris:
       - https://my-service.example.com:8443/api
-    tls-key-exchange-mode: CLASSICAL
+  my-other-service:
+    uris:
+      - https://my-other-service.example.com:8443/api
+    tls-key-exchange-mode: STRICT_PQ
 ```
 
-Changing the mode in live-reloading configuration rebuilds the service's clients, so new connections use the new mode.
+Changing either mode in live-reloading configuration rebuilds the affected clients, so new connections use the new
+mode. Setting the mode for all services is the quickest way to move every client off a mode, for example from
+`STRICT_PQ` to `PREFER_PQ`, or from `PREFER_PQ` to `CLASSICAL`, without configuring each service.
 
-It can also be set in code, for every client built by a factory, or on a `ClientConfiguration`:
+Clients built from a `ClientConfiguration` use its mode instead, which can be set in code:
 
 ```java
-DialogueClients.ReloadingFactory factory = DialogueClients.create(servicesConfigBlock)
-        .withTlsKeyExchangeMode(TlsKeyExchangeMode.CLASSICAL);
-
 ClientConfiguration conf = ClientConfiguration.builder()
         .from(ClientConfigurations.of(serviceConfiguration))
         .tlsKeyExchangeMode(TlsKeyExchangeMode.CLASSICAL)
         .build();
 ```
-
-A mode configured for the service, or on the `ClientConfiguration` passed to `getNonReloading`, takes precedence over
-the factory's mode, which in turn takes precedence over the default.
 
 ## Supported Per-Endpoint Conjure Tags
 

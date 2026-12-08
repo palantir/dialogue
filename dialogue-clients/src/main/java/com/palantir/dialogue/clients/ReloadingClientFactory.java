@@ -25,7 +25,6 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.palantir.conjure.java.api.config.service.ServiceConfiguration;
 import com.palantir.conjure.java.api.config.service.ServiceConfigurationFactory;
 import com.palantir.conjure.java.api.config.service.ServicesConfigBlock;
-import com.palantir.conjure.java.api.config.service.TlsKeyExchangeMode;
 import com.palantir.conjure.java.api.config.service.UserAgent;
 import com.palantir.conjure.java.api.errors.ConjureErrorParameterFormat;
 import com.palantir.conjure.java.client.config.ClientConfiguration;
@@ -427,12 +426,6 @@ final class ReloadingClientFactory implements DialogueClients.ReloadingFactory {
     }
 
     @Override
-    public ReloadingFactory withTlsKeyExchangeMode(TlsKeyExchangeMode mode) {
-        Preconditions.checkNotNull(mode, "TlsKeyExchangeMode is required");
-        return new ReloadingClientFactory(params.withTlsKeyExchangeMode(mode), cache);
-    }
-
-    @Override
     public ReloadingFactory withConjureErrorParameterFormat(ConjureErrorParameterFormat format) {
         return new ReloadingClientFactory(params.withConjureErrorParameterFormat(format), cache);
     }
@@ -483,18 +476,15 @@ final class ReloadingClientFactory implements DialogueClients.ReloadingFactory {
         return "ReloadingClientFactory{params=" + params + ", cache=" + cache + '}';
     }
 
-    /** Apply missing user-agent, hostEventSink and/or TLS key exchange mode based on {@code params}. */
+    /** Apply missing user-agent and/or hostEventSink based on {@code params}. */
     private ClientConfiguration hydrate(ClientConfiguration configuration) {
         if ((params.hostEventsSink().isPresent()
                         && configuration.hostEventsSink().isEmpty())
-                || (params.userAgent().isPresent() && configuration.userAgent().isEmpty())
-                || (params.tlsKeyExchangeMode().isPresent()
-                        && configuration.tlsKeyExchangeMode().isEmpty())) {
+                || (params.userAgent().isPresent() && configuration.userAgent().isEmpty())) {
             return ClientConfiguration.builder()
                     .from(configuration)
                     .hostEventsSink(configuration.hostEventsSink().or(params::hostEventsSink))
                     .userAgent(configuration.userAgent().or(params::userAgent))
-                    .tlsKeyExchangeMode(configuration.tlsKeyExchangeMode().or(params::tlsKeyExchangeMode))
                     .build();
         }
         return configuration;

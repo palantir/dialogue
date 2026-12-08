@@ -21,7 +21,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assumptions.assumeThat;
 
 import com.palantir.conjure.java.api.config.service.PartialServiceConfiguration;
-import com.palantir.conjure.java.api.config.service.ServiceConfiguration;
 import com.palantir.conjure.java.api.config.service.ServiceConfigurationFactory;
 import com.palantir.conjure.java.api.config.service.ServicesConfigBlock;
 import com.palantir.conjure.java.api.config.service.TlsKeyExchangeMode;
@@ -57,11 +56,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * Verifies that a {@link TlsKeyExchangeMode} configured for the service in a {@link ServicesConfigBlock}, on a
- * {@link ClientConfiguration}, or with
- * {@link ReloadingFactory#withTlsKeyExchangeMode} reaches the clients a factory builds, using an HTTPS server that
- * only accepts classical key exchange groups: {@link TlsKeyExchangeMode#STRICT_PQ} clients cannot connect to it,
- * while other clients can.
+ * Verifies that a {@link TlsKeyExchangeMode} configured for all services or for a single service in a
+ * {@link ServicesConfigBlock}, or on a {@link ClientConfiguration}, reaches the clients a factory builds, using an
+ * HTTPS server that only accepts classical key exchange groups: {@link TlsKeyExchangeMode#STRICT_PQ} clients cannot
+ * connect to it, while other clients can.
  */
 class TlsKeyExchangeModeTest {
 
@@ -96,118 +94,102 @@ class TlsKeyExchangeModeTest {
 
     @Test
     void default_mode_connects_to_classical_server() {
-        factory(scb(Optional.empty())).get(SampleServiceBlocking.class, SERVICE).voidToVoid();
-    }
-
-    @Test
-    void factory_classical_mode_connects_to_classical_server() {
-        factory(scb(Optional.empty()))
-                .withTlsKeyExchangeMode(TlsKeyExchangeMode.CLASSICAL)
+        factory(scb(Optional.empty(), Optional.empty()))
                 .get(SampleServiceBlocking.class, SERVICE)
                 .voidToVoid();
-    }
-
-    @Test
-    void factory_strict_pq_reloading_client_cannot_connect_to_classical_server() {
-        SampleServiceBlocking client = factory(scb(Optional.empty()))
-                .withTlsKeyExchangeMode(TlsKeyExchangeMode.STRICT_PQ)
-                .get(SampleServiceBlocking.class, SERVICE);
-        assertFailsTlsHandshake(client::voidToVoid);
-    }
-
-    @Test
-    void factory_strict_pq_non_reloading_service_configuration_client_cannot_connect_to_classical_server() {
-        ServicesConfigBlock scb = scb(Optional.empty());
-        ServiceConfiguration serviceConfig = ServiceConfigurationFactory.of(scb).get(SERVICE);
-        SampleServiceBlocking client = factory(scb)
-                .withTlsKeyExchangeMode(TlsKeyExchangeMode.STRICT_PQ)
-                .getNonReloading(SampleServiceBlocking.class, serviceConfig);
-        assertFailsTlsHandshake(client::voidToVoid);
-    }
-
-    @Test
-    void factory_strict_pq_applies_to_client_configuration_without_mode() {
-        ServicesConfigBlock scb = scb(Optional.empty());
-        ClientConfiguration clientConfig = clientConfiguration(scb, Optional.empty());
-        SampleServiceBlocking client = factory(scb)
-                .withTlsKeyExchangeMode(TlsKeyExchangeMode.STRICT_PQ)
-                .getNonReloading(SampleServiceBlocking.class, clientConfig);
-        assertFailsTlsHandshake(client::voidToVoid);
-    }
-
-    @Test
-    void client_configuration_mode_takes_precedence_over_factory() {
-        ServicesConfigBlock scb = scb(Optional.empty());
-        factory(scb)
-                .withTlsKeyExchangeMode(TlsKeyExchangeMode.STRICT_PQ)
-                .getNonReloading(
-                        SampleServiceBlocking.class,
-                        clientConfiguration(scb, Optional.of(TlsKeyExchangeMode.CLASSICAL)))
-                .voidToVoid();
-
-        SampleServiceBlocking strict = factory(scb)
-                .withTlsKeyExchangeMode(TlsKeyExchangeMode.CLASSICAL)
-                .getNonReloading(
-                        SampleServiceBlocking.class,
-                        clientConfiguration(scb, Optional.of(TlsKeyExchangeMode.STRICT_PQ)));
-        assertFailsTlsHandshake(strict::voidToVoid);
-    }
-
-    @Test
-    void strict_pq_and_default_clients_from_one_factory_do_not_share_settings() {
-        ReloadingFactory defaultFactory = factory(scb(Optional.empty()));
-        ReloadingFactory strictFactory = defaultFactory.withTlsKeyExchangeMode(TlsKeyExchangeMode.STRICT_PQ);
-
-        assertFailsTlsHandshake(strictFactory.get(SampleServiceBlocking.class, SERVICE)::voidToVoid);
-        defaultFactory.get(SampleServiceBlocking.class, SERVICE).voidToVoid();
     }
 
     @Test
     void service_config_strict_pq_cannot_connect_to_classical_server() {
-        ServicesConfigBlock scb = scb(Optional.of(TlsKeyExchangeMode.STRICT_PQ));
-        ReloadingFactory factory = factory(scb);
-        assertFailsTlsHandshake(factory.get(SampleServiceBlocking.class, SERVICE)::voidToVoid);
-        assertFailsTlsHandshake(factory.getNonReloading(
-                SampleServiceBlocking.class, ServiceConfigurationFactory.of(scb).get(SERVICE))::voidToVoid);
+        assertStrictPq(scb(Optional.empty(), Optional.of(TlsKeyExchangeMode.STRICT_PQ)));
     }
 
     @Test
     void service_config_classical_connects_to_classical_server() {
-        factory(scb(Optional.of(TlsKeyExchangeMode.CLASSICAL)))
+        factory(scb(Optional.empty(), Optional.of(TlsKeyExchangeMode.CLASSICAL)))
                 .get(SampleServiceBlocking.class, SERVICE)
                 .voidToVoid();
     }
 
     @Test
-    void service_config_takes_precedence_over_factory() {
-        factory(scb(Optional.of(TlsKeyExchangeMode.CLASSICAL)))
-                .withTlsKeyExchangeMode(TlsKeyExchangeMode.STRICT_PQ)
+    void global_config_strict_pq_cannot_connect_to_classical_server() {
+        assertStrictPq(scb(Optional.of(TlsKeyExchangeMode.STRICT_PQ), Optional.empty()));
+    }
+
+    @Test
+    void global_config_classical_connects_to_classical_server() {
+        factory(scb(Optional.of(TlsKeyExchangeMode.CLASSICAL), Optional.empty()))
+                .get(SampleServiceBlocking.class, SERVICE)
+                .voidToVoid();
+    }
+
+    @Test
+    void service_config_takes_precedence_over_global_config() {
+        factory(scb(Optional.of(TlsKeyExchangeMode.STRICT_PQ), Optional.of(TlsKeyExchangeMode.CLASSICAL)))
                 .get(SampleServiceBlocking.class, SERVICE)
                 .voidToVoid();
 
-        SampleServiceBlocking strict = factory(scb(Optional.of(TlsKeyExchangeMode.STRICT_PQ)))
-                .withTlsKeyExchangeMode(TlsKeyExchangeMode.CLASSICAL)
-                .get(SampleServiceBlocking.class, SERVICE);
+        assertStrictPq(scb(Optional.of(TlsKeyExchangeMode.CLASSICAL), Optional.of(TlsKeyExchangeMode.STRICT_PQ)));
+    }
+
+    @Test
+    void client_configuration_mode_applies_to_non_reloading_client() {
+        ServicesConfigBlock scb = scb(Optional.empty(), Optional.empty());
+        ReloadingFactory factory = factory(scb);
+        factory.getNonReloading(
+                        SampleServiceBlocking.class,
+                        clientConfiguration(scb, Optional.of(TlsKeyExchangeMode.CLASSICAL)))
+                .voidToVoid();
+
+        SampleServiceBlocking strict = factory.getNonReloading(
+                SampleServiceBlocking.class, clientConfiguration(scb, Optional.of(TlsKeyExchangeMode.STRICT_PQ)));
         assertFailsTlsHandshake(strict::voidToVoid);
     }
 
     @Test
     void service_config_mode_change_reloads_client() {
         SettableRefreshable<ServicesConfigBlock> refreshable =
-                Refreshable.create(scb(Optional.of(TlsKeyExchangeMode.STRICT_PQ)));
+                Refreshable.create(scb(Optional.empty(), Optional.of(TlsKeyExchangeMode.STRICT_PQ)));
         SampleServiceBlocking client = DialogueClients.create(refreshable)
                 .withUserAgent(TestConfigurations.AGENT)
                 .get(SampleServiceBlocking.class, SERVICE);
         assertFailsTlsHandshake(client::voidToVoid);
 
-        refreshable.update(scb(Optional.of(TlsKeyExchangeMode.PREFER_PQ)));
+        refreshable.update(scb(Optional.empty(), Optional.of(TlsKeyExchangeMode.PREFER_PQ)));
         client.voidToVoid();
 
-        refreshable.update(scb(Optional.of(TlsKeyExchangeMode.STRICT_PQ)));
+        refreshable.update(scb(Optional.empty(), Optional.of(TlsKeyExchangeMode.STRICT_PQ)));
         assertFailsTlsHandshake(client::voidToVoid);
 
-        refreshable.update(scb(Optional.empty()));
+        refreshable.update(scb(Optional.empty(), Optional.empty()));
         client.voidToVoid();
+    }
+
+    @Test
+    void global_config_mode_change_reloads_client() {
+        SettableRefreshable<ServicesConfigBlock> refreshable =
+                Refreshable.create(scb(Optional.of(TlsKeyExchangeMode.STRICT_PQ), Optional.empty()));
+        SampleServiceBlocking client = DialogueClients.create(refreshable)
+                .withUserAgent(TestConfigurations.AGENT)
+                .get(SampleServiceBlocking.class, SERVICE);
+        assertFailsTlsHandshake(client::voidToVoid);
+
+        refreshable.update(scb(Optional.of(TlsKeyExchangeMode.CLASSICAL), Optional.empty()));
+        client.voidToVoid();
+
+        refreshable.update(scb(Optional.of(TlsKeyExchangeMode.STRICT_PQ), Optional.empty()));
+        assertFailsTlsHandshake(client::voidToVoid);
+
+        refreshable.update(scb(Optional.empty(), Optional.empty()));
+        client.voidToVoid();
+    }
+
+    /** Asserts that reloading and non-reloading clients for {@link #SERVICE} cannot connect to the server. */
+    private static void assertStrictPq(ServicesConfigBlock scb) {
+        ReloadingFactory factory = factory(scb);
+        assertFailsTlsHandshake(factory.get(SampleServiceBlocking.class, SERVICE)::voidToVoid);
+        assertFailsTlsHandshake(factory.getNonReloading(
+                SampleServiceBlocking.class, ServiceConfigurationFactory.of(scb).get(SERVICE))::voidToVoid);
     }
 
     private static void assertFailsTlsHandshake(ThrowingCallable callable) {
@@ -218,15 +200,16 @@ class TlsKeyExchangeModeTest {
         return DialogueClients.create(Refreshable.only(scb)).withUserAgent(TestConfigurations.AGENT);
     }
 
-    private ServicesConfigBlock scb(Optional<TlsKeyExchangeMode> mode) {
+    private ServicesConfigBlock scb(Optional<TlsKeyExchangeMode> globalMode, Optional<TlsKeyExchangeMode> serviceMode) {
         return ServicesConfigBlock.builder()
                 .defaultSecurity(TestConfigurations.SSL_CONFIG)
+                .defaultTlsKeyExchangeMode(globalMode)
                 .putServices(
                         SERVICE,
                         PartialServiceConfiguration.builder()
                                 .addUris(uri())
                                 .maxNumRetries(0)
-                                .tlsKeyExchangeMode(mode)
+                                .tlsKeyExchangeMode(serviceMode)
                                 .build())
                 .build();
     }
