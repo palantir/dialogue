@@ -283,15 +283,16 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
                                 .uriIndexForInstrumentation(uriIndexForInstrumentation)
                                 .resolvedAddress(targetUri.resolvedAddress())
                                 .build());
+                ChannelState channelState = state.get(targetUri);
+                Preconditions.checkNotNull(channelState, "no ChannelState exists for this TargetUri");
+                // Below the host's metrics and limits, a request resent in its original content type counts once.
+                channel = RequestContentTypeNegotiationChannel.create(channel, channelState);
                 channel = RetryOtherValidatingChannel.create(cf, channel);
                 channel = HostMetricsChannel.create(cf, channel, targetUri.uri());
                 channel =
                         new TraceEnrichingChannel(channel, DialogueTracing.tracingTags(cf, uriIndexForInstrumentation));
                 channel = DeadlineAdvertisementChannel.create(
                         channel, cf.clientConf().readTimeout(), cf.deadlineEnforcement());
-
-                ChannelState channelState = state.get(targetUri);
-                Preconditions.checkNotNull(channelState, "no ChannelState exists for this TargetUri");
 
                 LimitedChannel limitedChannel;
                 if (cf.isConcurrencyLimitingEnabled()) {
@@ -365,8 +366,6 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
                 channel = new RetryAdvertisementChannel(channel);
                 channel = new RangeAcceptsIdentityEncodingChannel(channel);
                 channel = ContentEncodingChannel.of(channel, endpoint);
-                // Must wrap ContentEncodingChannel, which hides the serializer's request body behind a gzip body.
-                channel = RequestContentTypeNegotiationChannel.create(channel, endpoint);
                 channel = TracedChannel.create(cf, channel, endpoint);
                 channel = TimingEndpointChannel.create(cf, channel, endpoint);
                 channel = new RequestBodyValidationChannel(channel);

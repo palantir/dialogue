@@ -23,7 +23,8 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.net.HttpHeaders;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.palantir.dialogue.EndpointChannel;
+import com.palantir.dialogue.Channel;
+import com.palantir.dialogue.Endpoint;
 import com.palantir.dialogue.Request;
 import com.palantir.dialogue.RequestBody;
 import com.palantir.dialogue.Response;
@@ -51,7 +52,9 @@ class RequestContentTypeNegotiationChannelTest {
 
     private final Set<String> unencodable = ConcurrentHashMap.newKeySet();
     private final RecordingChannel delegate = new RecordingChannel();
-    private final EndpointChannel channel = RequestContentTypeNegotiationChannel.create(delegate, TestEndpoint.POST);
+    private final ChannelState hostState = new ChannelState();
+    private final Channel channel = RequestContentTypeNegotiationChannel.create(delegate, hostState);
+    private final List<NegotiableBody> bodies = new ArrayList<>();
 
     @Test
     void sendsDefaultUntilServerAdvertises() {
@@ -187,11 +190,58 @@ class RequestContentTypeNegotiationChannelTest {
     void disabledBySystemProperty() {
         System.setProperty(RequestContentTypeNegotiationChannel.DISABLED_PROPERTY, "true");
         try {
-            assertThat(RequestContentTypeNegotiationChannel.create(delegate, TestEndpoint.POST))
+            assertThat(RequestContentTypeNegotiationChannel.create(delegate, new ChannelState()))
                     .isSameAs(delegate);
         } finally {
             System.clearProperty(RequestContentTypeNegotiationChannel.DISABLED_PROPERTY);
         }
+    }
+
+    @Test
+    void readsEveryAcceptFieldLine() {
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON).withHeader(HttpHeaders.ACCEPT, SMILE));
+        delegate.respond(new TestResponse());
+        execute(request());
+        execute(request());
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE);
+    }
+
+    @Test
+    void hostsAndEndpointsLearnIndependently() {
+        RecordingChannel otherHost = new RecordingChannel();
+        Channel otherHostChannel = RequestContentTypeNegotiationChannel.create(otherHost, new ChannelState());
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
+        delegate.respond(new TestResponse());
+        delegate.respond(new TestResponse());
+        otherHost.respond(new TestResponse());
+
+        execute(request());
+        execute(request());
+        Futures.getUnchecked(otherHostChannel.execute(TestEndpoint.POST, request()));
+        Futures.getUnchecked(channel.execute(TestEndpoint.PUT, request()));
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE, JSON);
+        assertThat(otherHost.sentContentTypes).containsExactly(JSON);
+    }
+
+    @Test
+    void learnedStateSurvivesRebuildingTheHostChannel() {
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
+        delegate.respond(new TestResponse());
+        execute(request());
+        Futures.getUnchecked(
+                RequestContentTypeNegotiationChannel.create(delegate, hostState).execute(TestEndpoint.POST, request()));
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE);
+    }
+
+    @Test
+    void closesNegotiatedBodyOnceItsAttemptCompletes() {
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
+        delegate.respond(new TestResponse());
+        execute(request());
+        execute(request());
+        assertThat(bodies).hasSize(3);
+        assertThat(bodies.get(1).closed).as("original").isFalse();
+        assertThat(bodies.get(2).closed).as("negotiated").isTrue();
     }
 
     @Test
@@ -217,15 +267,17 @@ class RequestContentTypeNegotiationChannelTest {
 
     @Test
     void parseAccept() {
-        assertThat(RequestContentTypeNegotiationChannel.parseAccept(
-                        "application/json, application/x-jackson-smile ;q=1, ,text/*, */*, application/cbor; Q=0.000"))
+        assertThat(RequestContentTypeNegotiationChannel.parseAccept(ImmutableList.of(
+                        "application/json, application/x-jackson-smile ;q=1, ,text/*, */*, application/cbor; Q=0.000")))
                 .containsExactly(JSON, SMILE);
-        assertThat(RequestContentTypeNegotiationChannel.parseAccept("application/cbor;q=0.001"))
+        assertThat(RequestContentTypeNegotiationChannel.parseAccept(ImmutableList.of("application/cbor;q=0.001")))
                 .containsExactly(CBOR);
+        assertThat(RequestContentTypeNegotiationChannel.parseAccept(ImmutableList.of(JSON, SMILE)))
+                .containsExactly(JSON, SMILE);
     }
 
     private Response execute(Request request) {
-        return Futures.getUnchecked(channel.execute(request));
+        return Futures.getUnchecked(channel.execute(TestEndpoint.POST, request));
     }
 
     private Request request() {
@@ -236,9 +288,12 @@ class RequestContentTypeNegotiationChannelTest {
         private final String contentType;
         private final boolean repeatable;
 
+        private boolean closed;
+
         NegotiableBody(String contentType, boolean repeatable) {
             this.contentType = contentType;
             this.repeatable = repeatable;
+            bodies.add(this);
         }
 
         @Override
@@ -267,10 +322,12 @@ class RequestContentTypeNegotiationChannelTest {
         }
 
         @Override
-        public void close() {}
+        public void close() {
+            closed = true;
+        }
     }
 
-    private static final class RecordingChannel implements EndpointChannel {
+    private static final class RecordingChannel implements Channel {
         private final Queue<Supplier<ListenableFuture<Response>>> responses = new ArrayDeque<>();
         private final List<String> sentContentTypes = new ArrayList<>();
 
@@ -283,7 +340,7 @@ class RequestContentTypeNegotiationChannelTest {
         }
 
         @Override
-        public ListenableFuture<Response> execute(Request request) {
+        public ListenableFuture<Response> execute(Endpoint _endpoint, Request request) {
             sentContentTypes.add(request.body().orElseThrow().contentType());
             return responses.remove().get();
         }

@@ -54,8 +54,8 @@ public interface RequestBody extends Closeable {
      * Returns a body with the same content written as {@code contentType}, or empty if {@code contentType} is not one of
      * the {@link #supportedContentTypes()}.
      *
-     * <p>Closing this body releases the returned one too, so callers only close this body. Until then both stay
-     * writable, so a caller can send this body if the server rejects the returned one. If the returned body cannot
+     * <p>Callers close the returned body once they are done with it, and closing it leaves this body writable, so a
+     * caller can still send this body if the server rejects the returned one. If the returned body cannot
      * write the content as {@code contentType}, its {@link #writeTo(OutputStream)} throws
      * {@link UnencodableRequestBodyException} and the caller may send this body instead.
      */

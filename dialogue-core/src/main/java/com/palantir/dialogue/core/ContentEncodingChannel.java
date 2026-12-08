@@ -27,6 +27,7 @@ import com.palantir.logsafe.Preconditions;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.zip.Deflater;
@@ -103,6 +104,21 @@ final class ContentEncodingChannel implements EndpointChannel {
         @Override
         public boolean repeatable() {
             return delegate.repeatable();
+        }
+
+        @Override
+        public List<String> supportedContentTypes() {
+            return delegate.supportedContentTypes();
+        }
+
+        @Override
+        @SuppressWarnings("ReferenceEquality") // the delegate may return itself
+        public Optional<RequestBody> withContentType(String contentType) {
+            Optional<RequestBody> encoded = delegate.withContentType(contentType);
+            if (encoded.isEmpty()) {
+                return encoded;
+            }
+            return Optional.of(encoded.get() == delegate ? this : new ContentEncodingRequestBody(encoded.get()));
         }
 
         @Override

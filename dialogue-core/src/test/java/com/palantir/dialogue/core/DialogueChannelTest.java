@@ -79,9 +79,12 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -862,6 +865,53 @@ public final class DialogueChannelTest {
                     .asString(StandardCharsets.UTF_8)
                     .isEqualTo("application/x-jackson-smile");
         }
+    }
+
+    @Test
+    public void negotiation_is_learned_per_host_and_through_direct_execute() {
+        Map<String, List<String>> sentContentTypes = new ConcurrentHashMap<>();
+        channel = DialogueChannel.builder()
+                .channelName("my-channel")
+                .clientConfiguration(ClientConfiguration.builder()
+                        .from(stubConfig)
+                        .uris(ImmutableList.of("http://advertising", "http://json-only"))
+                        .build())
+                .factory(args -> (_endpoint, req) -> {
+                    String host = args.uri().substring("http://".length());
+                    sentContentTypes
+                            .computeIfAbsent(host, _host -> new CopyOnWriteArrayList<>())
+                            .add(req.body().orElseThrow().contentType());
+                    TestResponse result = new TestResponse();
+                    return Futures.immediateFuture(
+                            host.equals("advertising")
+                                    ? result.withHeader("Accept", "application/json, application/x-jackson-smile")
+                                    : result);
+                })
+                .build();
+        for (int i = 0;
+                i < 100
+                        && (sentContentTypes
+                                                .getOrDefault("advertising", List.of())
+                                                .size()
+                                        < 3
+                                || sentContentTypes
+                                                .getOrDefault("json-only", List.of())
+                                                .size()
+                                        < 3);
+                i++) {
+            Futures.getUnchecked(channel.execute(
+                    endpoint,
+                    Request.builder()
+                            .body(new NegotiableBody("application/json"))
+                            .build()));
+        }
+        assertThat(sentContentTypes.get("advertising"))
+                .hasSizeGreaterThanOrEqualTo(3)
+                .startsWith("application/json")
+                .containsOnlyOnce("application/json");
+        assertThat(sentContentTypes.get("json-only"))
+                .hasSizeGreaterThanOrEqualTo(3)
+                .containsOnly("application/json");
     }
 
     /** Writes its content type as the body. */
