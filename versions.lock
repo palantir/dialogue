@@ -36,9 +36,9 @@ com.google.j2objc:j2objc-annotations:3.1 (1 constraints: b809f1a0)
 
 com.palantir.common:streams:2.18.0 (1 constraints: 3d05473b)
 
-com.palantir.conjure.java:conjure-lib:8.103.0 (2 constraints: 8b24cbb3)
+com.palantir.conjure.java:conjure-lib:8.106.0 (2 constraints: 8e24dcb4)
 
-com.palantir.conjure.java.api:errors:2.84.0 (4 constraints: d43a91ff)
+com.palantir.conjure.java.api:errors:2.84.0 (4 constraints: d53a0e00)
 
 com.palantir.conjure.java.api:service-config:2.84.0 (2 constraints: 5f195cdd)
 
@@ -74,7 +74,7 @@ com.palantir.safe-logging:safe-logging:3.22.0 (19 constraints: 6036662d)
 
 com.palantir.safethreadlocalrandom:safe-thread-local-random:0.17.0 (1 constraints: 3a05383b)
 
-com.palantir.tokens:auth-tokens:4.15.0 (3 constraints: 1e280b8d)
+com.palantir.tokens:auth-tokens:4.15.0 (3 constraints: 1f28448d)
 
 com.palantir.tracing:tracing:6.43.0 (3 constraints: b42401fd)
 
