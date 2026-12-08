@@ -85,7 +85,8 @@ final class ConjureBodySerDe implements BodySerDe {
         // Class unloading: Not supported, Jackson keeps strong references to the types
         // it sees: https://github.com/FasterXML/jackson-databind/issues/489
         this.serializers = Caffeine.from(cacheSpec)
-                .build(type -> new EncodingSerializerRegistry<>(defaultEncoding, TypeMarker.of(type)));
+                .build(type -> new EncodingSerializerRegistry<>(
+                        defaultEncoding, encodingsSortedByWeight, TypeMarker.of(type)));
         this.deserializers = Caffeine.from(cacheSpec)
                 .build(type -> withoutErrors(new EncodingDeserializerRegistry<>(
                         encodingsSortedByWeight, emptyContainerDeserializer, TypeMarker.of(type))));
@@ -206,49 +207,117 @@ final class ConjureBodySerDe implements BodySerDe {
 
     private static final class EncodingSerializerRegistry<T> implements Serializer<T> {
 
-        private final EncodingSerializerContainer<T> encoding;
+        private final EncodingSerializerContainer<T> defaultEncoding;
+        /** All encodings, most preferred first. Includes {@link #defaultEncoding}. */
+        private final ImmutableList<EncodingSerializerContainer<T>> encodings;
 
-        EncodingSerializerRegistry(Encoding encoding, TypeMarker<T> token) {
-            this.encoding = new EncodingSerializerContainer<>(encoding, token);
+        private final ImmutableList<String> supportedContentTypes;
+
+        EncodingSerializerRegistry(
+                Encoding defaultEncoding, List<Encoding> encodingsSortedByWeight, TypeMarker<T> token) {
+            this.defaultEncoding = EncodingSerializerContainer.eager(defaultEncoding, token);
+            this.encodings = encodingsSortedByWeight.stream()
+                    .map(encoding -> encoding.equals(defaultEncoding)
+                            ? this.defaultEncoding
+                            : EncodingSerializerContainer.lazy(encoding, token))
+                    .collect(ImmutableList.toImmutableList());
+            this.supportedContentTypes = encodings.size() > 1
+                    ? encodings.stream()
+                            .map(container -> container.encoding.getContentType())
+                            .collect(ImmutableList.toImmutableList())
+                    : ImmutableList.of();
         }
 
         @Override
         public RequestBody serialize(T value) {
             Preconditions.checkNotNull(value, "cannot serialize null value");
+            return new EncodedRequestBody<>(this, defaultEncoding, value);
+        }
 
-            return new RequestBody() {
-
-                @Override
-                public void writeTo(OutputStream output) throws IOException {
-                    encoding.serializer.serialize(value, output);
+        @SuppressWarnings("ForLoopReplaceableByForEach") // performance sensitive code avoids iterator allocation
+        Optional<EncodingSerializerContainer<T>> container(String contentType) {
+            for (int i = 0; i < encodings.size(); i++) {
+                EncodingSerializerContainer<T> container = encodings.get(i);
+                if (container.encoding.getContentType().equals(contentType)) {
+                    return Optional.of(container);
                 }
+            }
+            return Optional.empty();
+        }
+    }
 
-                @Override
-                public String contentType() {
-                    return encoding.encoding.getContentType();
-                }
+    private static final class EncodedRequestBody<T> implements RequestBody {
 
-                @Override
-                public boolean repeatable() {
-                    return true;
-                }
+        private final EncodingSerializerRegistry<T> registry;
+        private final EncodingSerializerContainer<T> encoding;
+        private final T value;
 
-                @Override
-                public void close() {
-                    // nop
-                }
-            };
+        EncodedRequestBody(EncodingSerializerRegistry<T> registry, EncodingSerializerContainer<T> encoding, T value) {
+            this.registry = registry;
+            this.encoding = encoding;
+            this.value = value;
+        }
+
+        @Override
+        public void writeTo(OutputStream output) throws IOException {
+            encoding.serializer().serialize(value, output);
+        }
+
+        @Override
+        public String contentType() {
+            return encoding.encoding.getContentType();
+        }
+
+        @Override
+        public boolean repeatable() {
+            return true;
+        }
+
+        @Override
+        public List<String> supportedContentTypes() {
+            return registry.supportedContentTypes;
+        }
+
+        @Override
+        public Optional<RequestBody> withContentType(String contentType) {
+            return registry.container(contentType)
+                    .map(container ->
+                            container == encoding ? this : new EncodedRequestBody<>(registry, container, value));
+        }
+
+        @Override
+        public void close() {
+            // nop
+        }
+
+        @Override
+        public String toString() {
+            return "EncodedRequestBody{contentType=" + contentType() + '}';
         }
     }
 
     private static final class EncodingSerializerContainer<T> {
 
         private final Encoding encoding;
-        private final Encoding.Serializer<T> serializer;
+        private final Supplier<Encoding.Serializer<T>> serializer;
 
-        EncodingSerializerContainer(Encoding encoding, TypeMarker<T> token) {
+        private EncodingSerializerContainer(Encoding encoding, Supplier<Encoding.Serializer<T>> serializer) {
             this.encoding = encoding;
-            this.serializer = encoding.serializer(token);
+            this.serializer = serializer;
+        }
+
+        static <T> EncodingSerializerContainer<T> eager(Encoding encoding, TypeMarker<T> token) {
+            Encoding.Serializer<T> serializer = encoding.serializer(token);
+            return new EncodingSerializerContainer<>(encoding, () -> serializer);
+        }
+
+        /** Encodings other than the default are only used once a server advertises support for them. */
+        static <T> EncodingSerializerContainer<T> lazy(Encoding encoding, TypeMarker<T> token) {
+            return new EncodingSerializerContainer<>(encoding, Suppliers.memoize(() -> encoding.serializer(token)));
+        }
+
+        Encoding.Serializer<T> serializer() {
+            return serializer.get();
         }
     }
 

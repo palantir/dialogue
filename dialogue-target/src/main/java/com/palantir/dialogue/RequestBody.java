@@ -19,6 +19,8 @@ package com.palantir.dialogue;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.List;
+import java.util.Optional;
 import java.util.OptionalLong;
 
 public interface RequestBody extends Closeable {
@@ -35,6 +37,26 @@ public interface RequestBody extends Closeable {
     /** Returns the content length, if known. */
     default OptionalLong contentLength() {
         return OptionalLong.empty();
+    }
+
+    /**
+     * Content types this body can be written as using {@link #withContentType(String)}, most preferred first. When
+     * non-empty, this includes {@link #contentType()}. Empty when the body can only be written as
+     * {@link #contentType()}.
+     *
+     * <p>Channels use this to switch to a more efficient request encoding once the server advertises support for it.
+     */
+    default List<String> supportedContentTypes() {
+        return List.of();
+    }
+
+    /**
+     * Returns a body with the same content written as {@code contentType}, or empty if {@code contentType} is not one of the
+     * {@link #supportedContentTypes()}. The returned body shares state with this one, closing either releases the
+     * resources of both.
+     */
+    default Optional<RequestBody> withContentType(String contentType) {
+        return Optional.empty();
     }
 
     /**

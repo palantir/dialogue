@@ -36,6 +36,7 @@ import com.palantir.dialogue.TypeMarker;
 import com.palantir.logsafe.Preconditions;
 import com.palantir.logsafe.exceptions.SafeIllegalArgumentException;
 import com.palantir.logsafe.exceptions.SafeRuntimeException;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Arrays;
@@ -117,6 +118,35 @@ public class ConjureBodySerDeTest {
         RequestBody body = serializers.serializer(TYPE).serialize("test");
         assertThat(body.contentType()).isEqualTo(plain.getContentType());
         assertThat(serializers.deserializer(TYPE).accepts()).hasValue("application/json, text/plain");
+    }
+
+    @Test
+    public void testRequestBodySupportedContentTypes() throws IOException {
+        BodySerDe serializers = DefaultConjureRuntime.builder().build().bodySerDe();
+        RequestBody body = serializers.serializer(TYPE).serialize("test");
+        assertThat(body.contentType()).isEqualTo("application/json");
+        assertThat(body.supportedContentTypes())
+                .containsExactly("application/x-jackson-smile", "application/json", "application/cbor");
+
+        assertThat(body.withContentType("application/json")).containsSame(body);
+        assertThat(body.withContentType("application/unknown")).isEmpty();
+
+        RequestBody smile = body.withContentType("application/x-jackson-smile").orElseThrow();
+        assertThat(smile.contentType()).isEqualTo("application/x-jackson-smile");
+        assertThat(smile.repeatable()).isTrue();
+        assertThat(smile.supportedContentTypes()).isEqualTo(body.supportedContentTypes());
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        smile.writeTo(bytes);
+        assertThat(ObjectMappers.newServerSmileMapper().readValue(bytes.toByteArray(), String.class))
+                .isEqualTo("test");
+        assertThat(smile.withContentType("application/json").orElseThrow().contentType())
+                .isEqualTo("application/json");
+    }
+
+    @Test
+    public void testRequestBodySingleEncodingIsNotNegotiable() {
+        RequestBody body = conjureBodySerDe("application/json").serializer(TYPE).serialize("test");
+        assertThat(body.supportedContentTypes()).isEmpty();
     }
 
     @Test

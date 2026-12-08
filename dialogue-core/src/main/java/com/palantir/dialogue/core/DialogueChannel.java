@@ -365,6 +365,8 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
                 channel = new RetryAdvertisementChannel(channel);
                 channel = new RangeAcceptsIdentityEncodingChannel(channel);
                 channel = ContentEncodingChannel.of(channel, endpoint);
+                // Must wrap ContentEncodingChannel, which hides the serializer's request body behind a gzip body.
+                channel = RequestContentTypeNegotiationChannel.create(channel, endpoint);
                 channel = TracedChannel.create(cf, channel, endpoint);
                 channel = TimingEndpointChannel.create(cf, channel, endpoint);
                 channel = new RequestBodyValidationChannel(channel);
