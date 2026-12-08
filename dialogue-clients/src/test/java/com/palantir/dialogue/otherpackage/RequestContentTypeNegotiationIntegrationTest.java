@@ -143,7 +143,7 @@ class RequestContentTypeNegotiationIntegrationTest {
 
     /**
      * Starts a server that advertises JSON and SMILE request bodies, but only parses the ones {@code parseable}
-     * allows, answering 415 otherwise.
+     * allows, rejecting others the way Conjure servers do with 415 and the {@code Conjure:UnsupportedMediaType} error.
      */
     private SampleServiceBlocking client(Predicate<String> parseable) {
         return DialogueClients.create(Refreshable.only(null))
@@ -172,6 +172,10 @@ class RequestContentTypeNegotiationIntegrationTest {
         if (!parseable.test(contentType)) {
             requestContentTypes.add(contentType);
             exchange.setStatusCode(415);
+            exchange.getResponseHeaders().put(Headers.CONTENT_TYPE, JSON);
+            exchange.getResponseSender()
+                    .send("{\"errorCode\":\"INVALID_ARGUMENT\",\"errorName\":\"Conjure:UnsupportedMediaType\","
+                            + "\"errorInstanceId\":\"00000000-0000-0000-0000-000000000000\",\"parameters\":{}}");
             return;
         }
         ObjectMapper mapper = SMILE.equals(contentType) ? SMILE_MAPPER : JSON_MAPPER;

@@ -33,6 +33,7 @@ import com.palantir.dialogue.TestResponse;
 import com.palantir.dialogue.UnencodableRequestBodyException;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -87,19 +88,19 @@ class RequestContentTypeNegotiationChannelTest {
 
     @Test
     void ignoresParametersAndWildcards() {
-        delegate.respond(
-                new TestResponse().withHeader(HttpHeaders.ACCEPT, "*/*, application/*, Application/CBOR;q=0.5"));
+        delegate.respond(new TestResponse()
+                .withHeader(HttpHeaders.ACCEPT, "*/*, application/*, Application/X-Jackson-Smile;q=0.5"));
         delegate.respond(new TestResponse());
         execute(request());
         execute(request());
-        // CBOR is the only concrete match, and JSON is not advertised
-        assertThat(delegate.sentContentTypes).containsExactly(JSON, CBOR);
+        // Smile is the only concrete match, and JSON is not advertised
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE);
     }
 
     @Test
     void fallsBackAndDisablesOnUnsupportedMediaType() {
         delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
-        TestResponse rejected = new TestResponse().code(415);
+        TestResponse rejected = unsupportedMediaType();
         delegate.respond(rejected);
         TestResponse retried = new TestResponse();
         delegate.respond(retried);
@@ -112,6 +113,34 @@ class RequestContentTypeNegotiationChannelTest {
         execute(request());
         execute(request());
         assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE, JSON, JSON, JSON);
+    }
+
+    @Test
+    void returnsUnsupportedMediaTypeWithoutConjureErrorToCaller() throws IOException {
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
+        String proxyError = "{\"message\":\"Unsupported Content-Encoding\"}";
+        delegate.respond(TestResponse.withBody(proxyError).code(415));
+        delegate.respond(new TestResponse());
+
+        execute(request());
+        Response rejected = execute(request());
+        assertThat(rejected.code()).isEqualTo(415);
+        assertThat(new String(rejected.body().readAllBytes(), StandardCharsets.UTF_8))
+                .isEqualTo(proxyError);
+        rejected.close();
+        execute(request());
+        // Nothing was resent, and negotiation is still enabled
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE, SMILE);
+    }
+
+    @Test
+    void doesNotNegotiateFormatsTheSpecificationDoesNotDefine() {
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, CBOR + ", " + JSON));
+        delegate.respond(new TestResponse());
+
+        execute(request(ImmutableList.of(CBOR, JSON)));
+        execute(request(ImmutableList.of(CBOR, JSON)));
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, JSON);
     }
 
     @Test
@@ -149,7 +178,7 @@ class RequestContentTypeNegotiationChannelTest {
     @Test
     void doesNotResendWhenOriginalFailsAfterUnsupportedMediaType() {
         delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
-        delegate.respond(new TestResponse().code(415));
+        delegate.respond(unsupportedMediaType());
         IOException failure = new IOException("Connection reset");
         delegate.fail(() -> {
             unencodable.add(SMILE);
@@ -271,7 +300,9 @@ class RequestContentTypeNegotiationChannelTest {
                         "application/json, application/x-jackson-smile ;q=1, ,text/*, */*, application/cbor; Q=0.000")))
                 .containsExactly(JSON, SMILE);
         assertThat(RequestContentTypeNegotiationChannel.parseAccept(ImmutableList.of("application/cbor;q=0.001")))
-                .containsExactly(CBOR);
+                .isEmpty();
+        assertThat(RequestContentTypeNegotiationChannel.parseAccept(ImmutableList.of("Application/X-Jackson-Smile")))
+                .containsExactly(SMILE);
         assertThat(RequestContentTypeNegotiationChannel.parseAccept(ImmutableList.of(JSON, SMILE)))
                 .containsExactly(JSON, SMILE);
     }
@@ -281,18 +312,35 @@ class RequestContentTypeNegotiationChannelTest {
     }
 
     private Request request() {
-        return Request.builder().body(new NegotiableBody(JSON, true)).build();
+        return request(SUPPORTED);
+    }
+
+    private Request request(List<String> supported) {
+        return Request.builder().body(new NegotiableBody(JSON, true, supported)).build();
+    }
+
+    private static TestResponse unsupportedMediaType() {
+        return TestResponse.withBody(
+                        "{\"errorCode\":\"INVALID_ARGUMENT\",\"errorName\":\"Conjure:UnsupportedMediaType\","
+                                + "\"errorInstanceId\":\"00000000-0000-0000-0000-000000000000\",\"parameters\":{}}")
+                .code(415);
     }
 
     private final class NegotiableBody implements RequestBody {
         private final String contentType;
         private final boolean repeatable;
+        private final List<String> supported;
 
         private boolean closed;
 
         NegotiableBody(String contentType, boolean repeatable) {
+            this(contentType, repeatable, SUPPORTED);
+        }
+
+        NegotiableBody(String contentType, boolean repeatable, List<String> supported) {
             this.contentType = contentType;
             this.repeatable = repeatable;
+            this.supported = supported;
             bodies.add(this);
         }
 
@@ -311,13 +359,13 @@ class RequestContentTypeNegotiationChannelTest {
 
         @Override
         public List<String> supportedContentTypes() {
-            return SUPPORTED;
+            return supported;
         }
 
         @Override
         public Optional<RequestBody> withContentType(String value) {
-            return SUPPORTED.contains(value) && !unencodable.contains(value)
-                    ? Optional.of(new NegotiableBody(value, repeatable))
+            return supported.contains(value) && !unencodable.contains(value)
+                    ? Optional.of(new NegotiableBody(value, repeatable, supported))
                     : Optional.empty();
         }
 
