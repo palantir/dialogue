@@ -24,6 +24,7 @@ import com.palantir.dialogue.Endpoint;
 import com.palantir.dialogue.HttpMethod;
 import com.palantir.dialogue.PathTemplate;
 import com.palantir.dialogue.Request;
+import com.palantir.dialogue.TestEndpoint;
 import com.palantir.dialogue.UrlBuilder;
 import com.palantir.dialogue.core.BaseUrl;
 import java.net.InetAddress;
@@ -33,6 +34,7 @@ import java.net.UnknownHostException;
 import java.util.Comparator;
 import java.util.Map;
 import org.apache.hc.core5.http.ClassicHttpRequest;
+import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.io.support.ClassicRequestBuilder;
 import org.apache.hc.core5.net.URIAuthority;
 import org.junit.jupiter.api.Test;
@@ -46,7 +48,8 @@ class ApacheHttpClientBlockingChannelTest {
     @ValueSource(strings = {"GET", "PUT", "POST"})
     void createRequest(String method) throws Exception {
 
-        BaseUrl baseUrl = BaseUrl.of(new URL("https://www.example.local/foo/api"));
+        ApacheHttpClientBlockingChannel.RequestFactory factory =
+                new ApacheHttpClientBlockingChannel.RequestFactory(new URL("https://www.example.local/foo/api"));
         Endpoint endpoint = new Endpoint() {
             private final PathTemplate pathTemplate = PathTemplate.builder()
                     .fixed("fixed")
@@ -81,18 +84,24 @@ class ApacheHttpClientBlockingChannelTest {
         };
 
         Request request = Request.builder()
-                .pathParams(Map.of("fixed", "bar", "endpoint", "baz", "index", "42"))
-                .putQueryParams("q", "1")
+                .pathParams(Map.of("fixed", "bar", "endpoint", "café/tea", "index", "42"))
+                .putHeaderParams("X-Example", "one", "two")
+                .putQueryParams("q", "a+b")
                 .putQueryParams("test", "true")
+                .putQueryParams("q", "two")
                 .build();
 
-        ClassicHttpRequest httpRequest = ApacheHttpClientBlockingChannel.createRequest(baseUrl, endpoint, request);
+        ClassicHttpRequest httpRequest = factory.create(endpoint, request);
         assertThat(httpRequest.getMethod()).isEqualTo(method);
+        assertThat(httpRequest.getHeaders("X-Example"))
+                .extracting(Header::getValue)
+                .containsExactly("one", "two");
         assertThat(httpRequest.getPath())
                 .isEqualTo(httpRequest.getRequestUri())
-                .isEqualTo("/foo/api/fixed/baz/42?q=1&test=true");
+                .isEqualTo("/foo/api/fixed/caf%C3%A9%2Ftea/42?q=a%2Bb&q=two&test=true");
         assertThat(httpRequest.getUri())
-                .isEqualTo(URI.create("https://www.example.local/foo/api/fixed/baz/42?q=1&test=true"));
+                .isEqualTo(URI.create(
+                        "https://www.example.local/foo/api/fixed/caf%C3%A9%2Ftea/42?q=a%2Bb&q=two&test=true"));
     }
 
     @ParameterizedTest
@@ -137,23 +146,11 @@ class ApacheHttpClientBlockingChannelTest {
     }
 
     @ParameterizedTest
-    @ValueSource(
-            strings = {
-                "https://192.168.1.1",
-                "https://192.168.1.1/",
-                "https://localhost",
-                "https://localhost/",
-                "https://localhost/?REQUEST=GetCapabilities&SERVICE=WMS",
-                "https://localhost:12345",
-                "https://localhost:12345?REQUEST=GetCapabilities&SERVICE=WMS",
-                "https://localhost:12345/?REQUEST=GetCapabilities&SERVICE=WMS",
-                "https://www.example.local/path/to/foo/bar?baz=quux&hello=world",
-            })
-    void getPathStartsWithSlash(URL url) {
-        assertThat(ApacheHttpClientBlockingChannel.getPath(url))
-                .isNotNull()
-                .isNotEmpty()
-                .startsWith("/");
+    @ValueSource(strings = {"https://192.168.1.1", "https://localhost/", "https://localhost:12345", "https://[::1]"})
+    void emptyRequestTargetStartsWithSlash(URL base) {
+        ClassicHttpRequest request = new ApacheHttpClientBlockingChannel.RequestFactory(base)
+                .create(TestEndpoint.GET, Request.builder().build());
+        assertThat(request.getPath()).isEqualTo("/");
     }
 
     @ParameterizedTest
@@ -168,7 +165,7 @@ class ApacheHttpClientBlockingChannelTest {
                 .putQueryParams("REQUEST", "GetCapabilities")
                 .putQueryParams("SERVICE", "WMS")
                 .build();
-        BaseUrl baseUrl = BaseUrl.of(new URL(base));
+        URL baseUrl = new URL(base);
         Endpoint wmsEndpoint = new Endpoint() {
             private final PathTemplate pathTemplate = PathTemplate.builder()
                     .variable("REQUEST")
@@ -200,15 +197,15 @@ class ApacheHttpClientBlockingChannelTest {
                 pathTemplate.fill(params, url);
             }
         };
-        URL target = baseUrl.render(wmsEndpoint, wmsRequest);
-        assertThat(ApacheHttpClientBlockingChannel.getPath(target)).isNotEmpty().startsWith("/");
+        URL target = BaseUrl.of(baseUrl).render(wmsEndpoint, wmsRequest);
 
         ClassicHttpRequest expectedRequest = ClassicRequestBuilder.create(
                         wmsEndpoint.httpMethod().name())
                 .setUri(target.toString())
                 .build();
 
-        ClassicHttpRequest request = ApacheHttpClientBlockingChannel.createRequest(baseUrl, wmsEndpoint, wmsRequest);
+        ClassicHttpRequest request =
+                new ApacheHttpClientBlockingChannel.RequestFactory(baseUrl).create(wmsEndpoint, wmsRequest);
         assertThat(request.getMethod()).isEqualTo(wmsEndpoint.httpMethod().toString());
         assertThat(request.getUri())
                 .isEqualTo(expectedUrl.toURI())

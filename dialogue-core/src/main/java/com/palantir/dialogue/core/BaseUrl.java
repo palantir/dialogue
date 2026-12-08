@@ -20,7 +20,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.CharMatcher;
 import com.google.common.base.Joiner;
 import com.google.common.base.Strings;
-import com.google.common.collect.Collections2;
+import com.google.common.collect.ImmutableListMultimap;
 import com.google.common.collect.ListMultimap;
 import com.google.common.collect.Multimap;
 import com.google.common.collect.Multimaps;
@@ -55,10 +55,19 @@ public final class BaseUrl {
     }
 
     public URL render(Endpoint endpoint, Request request) {
+        return builderFor(endpoint, request).build();
+    }
+
+    /** Renders the HTTP origin-form request target, including the leading slash for an empty path. */
+    public String renderPathAndQuery(Endpoint endpoint, Request request) {
+        return builderFor(endpoint, request).buildFile(true);
+    }
+
+    private DefaultUrlBuilder builderFor(Endpoint endpoint, Request request) {
         DefaultUrlBuilder url = builder.newBuilder();
         endpoint.renderPath(request.pathParameters(), url);
         request.queryParams().forEach(url::queryParam);
-        return url.build();
+        return url;
     }
 
     @Override
@@ -66,11 +75,9 @@ public final class BaseUrl {
         return "BaseUrl{builder=" + builder + '}';
     }
 
-    /** A simplistic URL builder, not tuned for performance. */
     @VisibleForTesting
     static final class DefaultUrlBuilder implements UrlBuilder {
 
-        private static final Joiner PATH_JOINER = Joiner.on('/');
         private static final Joiner.MapJoiner QUERY_JOINER = Joiner.on('&').withKeyValueSeparator('=');
 
         @SuppressWarnings("UnnecessaryLambda") // Avoid unnecessary allocation
@@ -79,8 +86,8 @@ public final class BaseUrl {
         private final String protocol;
         private final String host;
         private final int port;
-        private final List<String> pathSegments;
-        private final Multimap<String, String> queryNamesAndValues;
+        private final StringBuilder path;
+        private Multimap<String, String> queryNamesAndValues = ImmutableListMultimap.of();
 
         static DefaultUrlBuilder from(URL baseUrl) {
             // Sanitize path syntax and strip all irrelevant URL components
@@ -107,8 +114,7 @@ public final class BaseUrl {
             this.protocol = url.getProtocol();
             this.host = url.getHost();
             this.port = url.getPort();
-            this.pathSegments = new ArrayList<>();
-            this.queryNamesAndValues = createQueryParameterMap();
+            this.path = new StringBuilder();
             Preconditions.checkArgument(
                     port >= -1 && port <= 65535, "port must be in range [0, 65535] or default [-1]");
             String strippedBasePath = stripSlashes(url.getPath());
@@ -125,9 +131,11 @@ public final class BaseUrl {
             this.protocol = builder.protocol;
             this.host = builder.host;
             this.port = builder.port;
-            this.pathSegments = new ArrayList<>(builder.pathSegments);
-            this.queryNamesAndValues = createQueryParameterMap();
-            queryNamesAndValues.putAll(builder.queryNamesAndValues);
+            this.path = new StringBuilder(builder.path);
+            if (!builder.queryNamesAndValues.isEmpty()) {
+                this.queryNamesAndValues = createQueryParameterMap();
+                queryNamesAndValues.putAll(builder.queryNamesAndValues);
+            }
         }
 
         private static ListMultimap<String, String> createQueryParameterMap() {
@@ -145,20 +153,23 @@ public final class BaseUrl {
                 throw new SafeIllegalArgumentException(
                         "invalid characters in encoded path segments", UnsafeArg.of("segments", segments));
             }
-            this.pathSegments.add(segments);
+            path.append('/').append(segments);
             return this;
         }
 
         /** URL-encodes the given path segment and adds it to the list of segments. */
         @Override
         public DefaultUrlBuilder pathSegment(String thePath) {
-            this.pathSegments.add(BaseUrl.UrlEncoder.encodePathSegment(thePath));
+            String segment = UrlEncoder.encodePathSegment(thePath);
+            path.append('/').append(segment);
             return this;
         }
 
         @Override
         public DefaultUrlBuilder pathSegments(Collection<String> paths) {
-            this.pathSegments.addAll(Collections2.transform(paths, BaseUrl.UrlEncoder::encodePathSegment));
+            for (String segment : paths) {
+                pathSegment(segment);
+            }
             return this;
         }
 
@@ -168,7 +179,10 @@ public final class BaseUrl {
          */
         @Override
         public DefaultUrlBuilder queryParam(String name, String value) {
-            this.queryNamesAndValues.put(
+            if (queryNamesAndValues.isEmpty()) {
+                queryNamesAndValues = createQueryParameterMap();
+            }
+            queryNamesAndValues.put(
                     BaseUrl.UrlEncoder.encodeQueryParamName(name), BaseUrl.UrlEncoder.encodeQueryParamValue(value));
             return this;
         }
@@ -180,28 +194,23 @@ public final class BaseUrl {
                 // Allow default ports
                 Preconditions.checkArgument(port >= -1, "port must be set");
 
-                StringBuilder file = new StringBuilder();
-                encodePath(pathSegments, file);
-                encodeQuery(queryNamesAndValues, file);
-
-                return new URL(protocol, host, port, file.toString());
+                return new URL(protocol, host, port, buildFile(false));
             } catch (MalformedURLException e) {
                 throw new SafeIllegalArgumentException("Malformed URL", e);
             }
         }
 
-        private static void encodePath(List<String> segments, StringBuilder result) {
-            if (!segments.isEmpty()) {
-                result.append('/');
+        private String buildFile(boolean requireAbsolutePath) {
+            if (queryNamesAndValues.isEmpty()) {
+                return requireAbsolutePath && path.length() == 0 ? "/" : path.toString();
             }
-            PATH_JOINER.appendTo(result, segments);
-        }
-
-        private static void encodeQuery(Multimap<String, String> queryParams, StringBuilder result) {
-            if (!queryParams.isEmpty()) {
-                result.append('?');
+            StringBuilder file = new StringBuilder(path);
+            if (requireAbsolutePath && file.length() == 0) {
+                file.append('/');
             }
-            QUERY_JOINER.appendTo(result, queryParams.entries());
+            file.append('?');
+            QUERY_JOINER.appendTo(file, queryNamesAndValues.entries());
+            return file.toString();
         }
 
         private static String stripSlashes(String path) {
@@ -226,8 +235,8 @@ public final class BaseUrl {
                     + '\''
                     + ", port="
                     + port
-                    + ", pathSegments="
-                    + pathSegments
+                    + ", path="
+                    + path
                     + ", queryNamesAndValues="
                     + queryNamesAndValues
                     + '}';
@@ -320,8 +329,11 @@ public final class BaseUrl {
         // percent-encodes every byte in the source string with it's percent-encoded representation, except for
         // bytes
         // that (in their unsigned char sense) are matched by charactersToKeep
-        @VisibleForTesting
-        static String encode(String source, CharMatcher charactersToKeep) {
+        private static String encode(String source, CharMatcher charactersToKeep) {
+            // All component matchers accept ASCII only. Most segments can pass through as-is.
+            if (charactersToKeep.matchesAllOf(source)) {
+                return source;
+            }
             byte[] bytes = source.getBytes(StandardCharsets.UTF_8);
             ByteArrayOutputStream bos = new ByteArrayOutputStream(source.length()); // approx sizing
             boolean wasChanged = false;
