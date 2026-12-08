@@ -30,6 +30,7 @@ import com.github.benmanes.caffeine.cache.Ticker;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.SettableFuture;
 import com.palantir.conjure.java.api.errors.QosReason;
 import com.palantir.conjure.java.api.errors.QosReason.DueTo;
@@ -46,6 +47,7 @@ import com.palantir.tritium.metrics.registry.DefaultTaggedMetricRegistry;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.Random;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -325,6 +327,23 @@ class BalancedNodeSelectionStrategyChannelTest {
                 .isPresent();
         verify(chan1, times(1)).maybeExecute(eq(endpoint), any(), eq(LimitEnforcement.DEFAULT_ENABLED));
         verify(chan3, never()).maybeExecute(any(), any(), any());
+    }
+
+    @Test
+    void response_is_only_published_after_the_sender_has_been_marked() throws ExecutionException {
+        SettableFuture<Response> transport = SettableFuture.create();
+        // Observe the transport completing before it runs the balanced channel's listeners.
+        CompletableFuture<Void> transportCompleted = new CompletableFuture<>();
+        transport.addListener(() -> transportCompleted.complete(null), MoreExecutors.directExecutor());
+        when(chan1.maybeExecute(any(), any(), any())).thenReturn(Optional.of(transport));
+
+        ListenableFuture<Response> result = channel.maybeExecute(endpoint, request, LimitEnforcement.DEFAULT_ENABLED)
+                .orElseThrow();
+        CompletableFuture<Boolean> publishedEarly = transportCompleted.thenApply(_unused -> result.isDone());
+        transport.set(new TestResponse().code(429).withHeader("Qos-Due-To", "custom"));
+
+        assertThat(publishedEarly.join()).isFalse();
+        assertThat(AvoidedHosts.avoidSender(request, Futures.getDone(result))).isTrue();
     }
 
     @ParameterizedTest

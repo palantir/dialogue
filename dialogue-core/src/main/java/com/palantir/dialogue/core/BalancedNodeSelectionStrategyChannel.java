@@ -191,8 +191,14 @@ final class BalancedNodeSelectionStrategyChannel implements LimitedChannel {
 
             if (maybe.isPresent()) {
                 channelInfo.observability().markRequestMade();
-                DialogueFutures.addDirectCallback(maybe.get(), channelInfo);
-                return maybe;
+                ListenableFuture<Response> responseFuture = maybe.get();
+                DialogueFutures.addDirectCallback(responseFuture, channelInfo);
+                return Optional.of(DialogueFutures.transform(responseFuture, response -> {
+                    if (Responses.isQosDueToCustom(response)) {
+                        AvoidedHosts.markSentBy(response, channelInfo);
+                    }
+                    return response;
+                }));
             } else {
                 channelInfo.undoStartRequest();
             }
