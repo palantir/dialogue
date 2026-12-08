@@ -29,7 +29,7 @@ import com.palantir.dialogue.RequestBody;
 import com.palantir.dialogue.Response;
 import com.palantir.dialogue.TestEndpoint;
 import com.palantir.dialogue.TestResponse;
-import com.palantir.logsafe.exceptions.SafeRuntimeException;
+import com.palantir.dialogue.UnencodableRequestBodyException;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayDeque;
@@ -116,7 +116,7 @@ class RequestContentTypeNegotiationChannelTest {
         delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
         delegate.fail(() -> {
             unencodable.add(SMILE);
-            return new SafeRuntimeException("Failed to encode request body");
+            return new UnencodableRequestBodyException(SMILE, null);
         });
         TestResponse resent = new TestResponse();
         delegate.respond(resent);
@@ -132,7 +132,11 @@ class RequestContentTypeNegotiationChannelTest {
     void propagatesOtherFailuresOfNegotiatedBody() {
         delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
         IOException failure = new IOException("Connection reset");
-        delegate.fail(() -> failure);
+        delegate.fail(() -> {
+            // Another request of the same type failing to encode must not make this one look resendable
+            unencodable.add(SMILE);
+            return failure;
+        });
 
         execute(request());
         assertThatThrownBy(() -> execute(request())).hasRootCause(failure);
@@ -152,6 +156,42 @@ class RequestContentTypeNegotiationChannelTest {
         execute(request());
         assertThatThrownBy(() -> execute(request())).hasRootCause(failure);
         assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE, JSON);
+    }
+
+    @Test
+    void ignoresAdvertisementsWithNothingToNegotiate() {
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, "*/*"));
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON));
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON + ", " + SMILE + ";q=0"));
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON + ", " + SMILE));
+        delegate.respond(new TestResponse());
+        for (int i = 0; i < 5; i++) {
+            execute(request());
+        }
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, JSON, JSON, JSON, SMILE);
+    }
+
+    @Test
+    void doesNotNegotiateWithExplicitContentLengthHeader() {
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
+        delegate.respond(new TestResponse());
+        execute(request());
+        execute(Request.builder()
+                .from(request())
+                .putHeaderParams(HttpHeaders.CONTENT_LENGTH, "2")
+                .build());
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, JSON);
+    }
+
+    @Test
+    void disabledBySystemProperty() {
+        System.setProperty(RequestContentTypeNegotiationChannel.DISABLED_PROPERTY, "true");
+        try {
+            assertThat(RequestContentTypeNegotiationChannel.create(delegate, TestEndpoint.POST))
+                    .isSameAs(delegate);
+        } finally {
+            System.clearProperty(RequestContentTypeNegotiationChannel.DISABLED_PROPERTY);
+        }
     }
 
     @Test
@@ -178,8 +218,10 @@ class RequestContentTypeNegotiationChannelTest {
     @Test
     void parseAccept() {
         assertThat(RequestContentTypeNegotiationChannel.parseAccept(
-                        "application/json, application/x-jackson-smile ;q=1, ,text/*, */*"))
+                        "application/json, application/x-jackson-smile ;q=1, ,text/*, */*, application/cbor; Q=0.000"))
                 .containsExactly(JSON, SMILE);
+        assertThat(RequestContentTypeNegotiationChannel.parseAccept("application/cbor;q=0.001"))
+                .containsExactly(CBOR);
     }
 
     private Response execute(Request request) {

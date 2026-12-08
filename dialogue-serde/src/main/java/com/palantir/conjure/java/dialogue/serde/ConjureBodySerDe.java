@@ -16,11 +16,11 @@
 
 package com.palantir.conjure.java.dialogue.serde;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.CaffeineSpec;
 import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.google.common.base.Suppliers;
+import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
@@ -34,6 +34,7 @@ import com.palantir.dialogue.RequestBody;
 import com.palantir.dialogue.Response;
 import com.palantir.dialogue.Serializer;
 import com.palantir.dialogue.TypeMarker;
+import com.palantir.dialogue.UnencodableRequestBodyException;
 import com.palantir.logsafe.Preconditions;
 import com.palantir.logsafe.SafeArg;
 import com.palantir.logsafe.UnsafeArg;
@@ -209,11 +210,15 @@ final class ConjureBodySerDe implements BodySerDe {
 
     private static final class EncodingSerializerRegistry<T> implements Serializer<T> {
 
+        private static final SafeLogger log = SafeLoggerFactory.get(EncodingSerializerRegistry.class);
+
         private final EncodingSerializerContainer<T> defaultEncoding;
         /** All encodings, most preferred first. Includes {@link #defaultEncoding}. */
         private final ImmutableList<EncodingSerializerContainer<T>> encodings;
 
-        private final ImmutableList<String> supportedContentTypes;
+        /** Content types of the encodings that can still write this type, empty if there is no choice. */
+        private volatile ImmutableList<String> supportedContentTypes;
+
         private final TypeMarker<T> token;
 
         EncodingSerializerRegistry(
@@ -225,11 +230,28 @@ final class ConjureBodySerDe implements BodySerDe {
                             ? this.defaultEncoding
                             : EncodingSerializerContainer.lazy(encoding, token))
                     .collect(ImmutableList.toImmutableList());
-            this.supportedContentTypes = encodings.size() > 1
-                    ? encodings.stream()
-                            .map(container -> container.encoding.getContentType())
-                            .collect(ImmutableList.toImmutableList())
-                    : ImmutableList.of();
+            this.supportedContentTypes = supportedContentTypes(encodings);
+        }
+
+        private static <T> ImmutableList<String> supportedContentTypes(
+                ImmutableList<EncodingSerializerContainer<T>> encodings) {
+            ImmutableList<String> contentTypes = encodings.stream()
+                    .filter(container -> container.encodable)
+                    .map(container -> container.encoding.getContentType())
+                    .collect(ImmutableList.toImmutableList());
+            return contentTypes.size() > 1 ? contentTypes : ImmutableList.of();
+        }
+
+        /** Stops offering {@code container}, so callers fall back to the next most preferred encoding. */
+        synchronized void markUnencodable(EncodingSerializerContainer<T> container) {
+            if (container.encodable) {
+                container.encodable = false;
+                supportedContentTypes = supportedContentTypes(encodings);
+                log.info(
+                        "Failed to encode a request body, the type is sent in other encodings from now on",
+                        SafeArg.of("contentType", container.encoding.getContentType()),
+                        SafeArg.of("type", token));
+            }
         }
 
         @Override
@@ -272,13 +294,14 @@ final class ConjureBodySerDe implements BodySerDe {
             }
             try {
                 encoding.serializer().serialize(value, output);
-            } catch (JsonProcessingException | RuntimeException e) {
+            } catch (IOException | RuntimeException e) {
+                if (!isUnsupportedByEncoding(e)) {
+                    throw e;
+                }
                 // Some values can only be written as the default encoding, for example SMILE and CBOR cannot write
                 // raw values. Stop offering this encoding for the type so the caller can resend in the default one.
-                // Failures writing to the output stream are rethrown as they are, the encoding is not at fault.
-                encoding.markUnencodable(registry.token);
-                throw new SafeRuntimeException(
-                        "Failed to encode request body", e, SafeArg.of("contentType", contentType()));
+                registry.markUnencodable(encoding);
+                throw new UnencodableRequestBodyException(contentType(), e);
             }
         }
 
@@ -317,9 +340,21 @@ final class ConjureBodySerDe implements BodySerDe {
         }
     }
 
-    private static final class EncodingSerializerContainer<T> {
+    /**
+     * Returns true if the failure comes from the encoding being unable to write the value, which Jackson binary
+     * generators signal with {@link UnsupportedOperationException}, often wrapped. Bugs and stream failures fail
+     * every encoding alike, so they are not the encoding's fault.
+     */
+    private static boolean isUnsupportedByEncoding(Throwable throwable) {
+        for (Throwable cause : Throwables.getCausalChain(throwable)) {
+            if (cause instanceof UnsupportedOperationException) {
+                return true;
+            }
+        }
+        return false;
+    }
 
-        private static final SafeLogger log = SafeLoggerFactory.get(EncodingSerializerContainer.class);
+    private static final class EncodingSerializerContainer<T> {
 
         private final Encoding encoding;
         private final Supplier<Encoding.Serializer<T>> serializer;
@@ -330,16 +365,6 @@ final class ConjureBodySerDe implements BodySerDe {
         private EncodingSerializerContainer(Encoding encoding, Supplier<Encoding.Serializer<T>> serializer) {
             this.encoding = encoding;
             this.serializer = serializer;
-        }
-
-        void markUnencodable(TypeMarker<T> token) {
-            if (encodable) {
-                encodable = false;
-                log.info(
-                        "Failed to encode a request body, it will be sent in the default encoding from now on",
-                        SafeArg.of("contentType", encoding.getContentType()),
-                        SafeArg.of("type", token));
-            }
         }
 
         static <T> EncodingSerializerContainer<T> eager(Encoding encoding, TypeMarker<T> token) {

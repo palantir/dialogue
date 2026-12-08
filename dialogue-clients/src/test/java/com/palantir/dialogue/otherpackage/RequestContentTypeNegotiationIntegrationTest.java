@@ -18,13 +18,27 @@ package com.palantir.dialogue.otherpackage;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.util.RawValue;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
+import com.google.common.util.concurrent.Futures;
 import com.palantir.conjure.java.api.config.service.ServiceConfiguration;
+import com.palantir.conjure.java.client.config.ClientConfigurations;
 import com.palantir.conjure.java.config.ssl.SslSocketFactories;
+import com.palantir.conjure.java.dialogue.serde.DefaultConjureRuntime;
 import com.palantir.conjure.java.serialization.ObjectMappers;
+import com.palantir.dialogue.Channel;
+import com.palantir.dialogue.EndpointChannel;
+import com.palantir.dialogue.EndpointChannelFactory;
+import com.palantir.dialogue.Request;
+import com.palantir.dialogue.RequestBody;
+import com.palantir.dialogue.Response;
+import com.palantir.dialogue.Serializer;
 import com.palantir.dialogue.TestConfigurations;
+import com.palantir.dialogue.TestEndpoint;
+import com.palantir.dialogue.TypeMarker;
 import com.palantir.dialogue.clients.DialogueClients;
 import com.palantir.dialogue.example.SampleObject;
 import com.palantir.dialogue.example.SampleServiceBlocking;
@@ -38,6 +52,7 @@ import java.net.InetSocketAddress;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
 import javax.net.ssl.SSLContext;
@@ -52,7 +67,7 @@ class RequestContentTypeNegotiationIntegrationTest {
     private static final ObjectMapper SMILE_MAPPER = ObjectMappers.newServerSmileMapper();
 
     private final List<String> requestContentTypes = new CopyOnWriteArrayList<>();
-    private final List<SampleObject> requestBodies = new CopyOnWriteArrayList<>();
+    private final List<JsonNode> requestBodies = new CopyOnWriteArrayList<>();
     private Undertow undertow;
 
     @AfterEach
@@ -70,7 +85,8 @@ class RequestContentTypeNegotiationIntegrationTest {
             assertThat(call(client, i)).isEqualTo(SampleObject.of(i));
         }
         assertThat(requestContentTypes).containsExactly(JSON, SMILE, SMILE);
-        assertThat(requestBodies).containsExactly(SampleObject.of(0), SampleObject.of(1), SampleObject.of(2));
+        assertThat(requestBodies)
+                .containsExactly(tree(SampleObject.of(0)), tree(SampleObject.of(1)), tree(SampleObject.of(2)));
     }
 
     @Test
@@ -82,7 +98,42 @@ class RequestContentTypeNegotiationIntegrationTest {
         }
         // The rejected SMILE request is transparently resent as JSON, then negotiation stays off
         assertThat(requestContentTypes).containsExactly(JSON, SMILE, JSON, JSON);
-        assertThat(requestBodies).containsExactly(SampleObject.of(0), SampleObject.of(1), SampleObject.of(2));
+        assertThat(requestBodies)
+                .containsExactly(tree(SampleObject.of(0)), tree(SampleObject.of(1)), tree(SampleObject.of(2)));
+    }
+
+    @Test
+    void resends_as_json_when_smile_cannot_encode_body() {
+        ServiceConfiguration serviceConfig = startServer(_contentType -> true);
+        Channel channel = DialogueClients.create(Refreshable.only(null))
+                .withUserAgent(TestConfigurations.AGENT)
+                .getNonReloadingChannel("test", ClientConfigurations.of(serviceConfig));
+        EndpointChannel endpoint = ((EndpointChannelFactory) channel).endpoint(TestEndpoint.POST);
+        Serializer<Map<String, Object>> serializer =
+                DefaultConjureRuntime.builder().build().bodySerDe().serializer(new TypeMarker<>() {});
+
+        send(endpoint, serializer.serialize(Map.of("value", 1)));
+        // SMILE cannot write raw values, so the request is resent as JSON
+        send(endpoint, serializer.serialize(Map.of("raw", new RawValue("2"))));
+        send(endpoint, serializer.serialize(Map.of("value", 3)));
+
+        // The SMILE attempt failed to encode, so the type no longer offers SMILE
+        assertThat(serializer.serialize(Map.of()).supportedContentTypes()).doesNotContain(SMILE);
+        // Only requests the server parsed are recorded, a truncated SMILE attempt may or may not reach it
+        assertThat(requestContentTypes).containsExactly(JSON, JSON, JSON);
+        assertThat(requestBodies)
+                .containsExactly(tree(Map.of("value", 1)), tree(Map.of("raw", 2)), tree(Map.of("value", 3)));
+    }
+
+    private static void send(EndpointChannel endpoint, RequestBody body) {
+        try (Response response = Futures.getUnchecked(
+                endpoint.execute(Request.builder().body(body).build()))) {
+            assertThat(response.code()).isEqualTo(200);
+        }
+    }
+
+    private static JsonNode tree(Object value) {
+        return JSON_MAPPER.valueToTree(value);
     }
 
     private static SampleObject call(SampleServiceBlocking client, int value) {
@@ -95,6 +146,12 @@ class RequestContentTypeNegotiationIntegrationTest {
      * allows, answering 415 otherwise.
      */
     private SampleServiceBlocking client(Predicate<String> parseable) {
+        return DialogueClients.create(Refreshable.only(null))
+                .withUserAgent(TestConfigurations.AGENT)
+                .getNonReloading(SampleServiceBlocking.class, startServer(parseable));
+    }
+
+    private ServiceConfiguration startServer(Predicate<String> parseable) {
         SSLContext sslContext = SslSocketFactories.createSslContext(TestConfigurations.SSL_CONFIG);
         undertow = Undertow.builder()
                 .addHttpsListener(
@@ -102,26 +159,24 @@ class RequestContentTypeNegotiationIntegrationTest {
                 .build();
         undertow.start();
         Undertow.ListenerInfo listenerInfo = Iterables.getOnlyElement(undertow.getListenerInfo());
-        ServiceConfiguration serviceConfig = ServiceConfiguration.builder()
+        return ServiceConfiguration.builder()
                 .security(TestConfigurations.SSL_CONFIG)
                 .addUris(String.format(
                         "https://localhost:%d/", ((InetSocketAddress) listenerInfo.getAddress()).getPort()))
                 .build();
-        return DialogueClients.create(Refreshable.only(null))
-                .withUserAgent(TestConfigurations.AGENT)
-                .getNonReloading(SampleServiceBlocking.class, serviceConfig);
     }
 
     private void handle(HttpServerExchange exchange, Predicate<String> parseable) throws IOException {
         String contentType = exchange.getRequestHeaders().getFirst(Headers.CONTENT_TYPE);
-        requestContentTypes.add(contentType);
         exchange.getResponseHeaders().put(Headers.ACCEPT, JSON + ", " + SMILE);
         if (!parseable.test(contentType)) {
+            requestContentTypes.add(contentType);
             exchange.setStatusCode(415);
             return;
         }
         ObjectMapper mapper = SMILE.equals(contentType) ? SMILE_MAPPER : JSON_MAPPER;
-        SampleObject body = mapper.readValue(exchange.getInputStream(), SampleObject.class);
+        JsonNode body = mapper.readTree(exchange.getInputStream());
+        requestContentTypes.add(contentType);
         requestBodies.add(body);
         exchange.getResponseHeaders().put(Headers.CONTENT_TYPE, JSON);
         exchange.getResponseSender().send(JSON_MAPPER.writeValueAsString(body));

@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.annotation.JsonValue;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.util.RawValue;
@@ -35,6 +36,7 @@ import com.palantir.dialogue.RequestBody;
 import com.palantir.dialogue.Serializer;
 import com.palantir.dialogue.TestResponse;
 import com.palantir.dialogue.TypeMarker;
+import com.palantir.dialogue.UnencodableRequestBodyException;
 import com.palantir.logsafe.Preconditions;
 import com.palantir.logsafe.exceptions.SafeIllegalArgumentException;
 import com.palantir.logsafe.exceptions.SafeRuntimeException;
@@ -164,11 +166,21 @@ public class ConjureBodySerDeTest {
 
         RequestBody smile = body.withContentType("application/x-jackson-smile").orElseThrow();
 
+        // A bug in the value fails every encoding alike
+        RequestBody brokenSmile = serializer
+                .serialize(Map.of("broken", new Broken()))
+                .withContentType("application/x-jackson-smile")
+                .orElseThrow();
+        assertThatThrownBy(() -> brokenSmile.writeTo(new ByteArrayOutputStream()))
+                .isNotInstanceOf(UnencodableRequestBodyException.class)
+                .hasRootCauseInstanceOf(IllegalStateException.class);
+        assertThat(body.withContentType("application/x-jackson-smile")).isPresent();
+
         // SMILE cannot write raw values
         assertThatThrownBy(() -> smile.writeTo(new ByteArrayOutputStream()))
-                .isInstanceOf(SafeRuntimeException.class)
-                .hasMessageContaining("Failed to encode request body");
+                .isInstanceOf(UnencodableRequestBodyException.class);
         assertThat(body.withContentType("application/x-jackson-smile")).isEmpty();
+        assertThat(body.supportedContentTypes()).containsExactly("application/json", "application/cbor");
         assertThat(serializer.serialize(Map.of("plain", 1)).withContentType("application/x-jackson-smile"))
                 .isEmpty();
         assertThat(body.withContentType("application/cbor")).isPresent();
@@ -383,6 +395,14 @@ public class ConjureBodySerDeTest {
         @Override
         public String toString() {
             return "StubEncoding{" + contentType + '}';
+        }
+    }
+
+    private static final class Broken {
+        @JsonValue
+        @SuppressWarnings("DoNotCallSuggester") // Jackson calls it
+        public String value() {
+            throw new IllegalStateException("broken");
         }
     }
 

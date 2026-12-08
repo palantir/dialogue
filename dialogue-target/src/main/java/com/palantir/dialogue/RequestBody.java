@@ -42,7 +42,7 @@ public interface RequestBody extends Closeable {
     /**
      * Content types this body can be written as using {@link #withContentType(String)}, most preferred first. When
      * non-empty, this includes {@link #contentType()}. Empty when the body can only be written as
-     * {@link #contentType()}.
+     * {@link #contentType()}. The returned list is immutable, though later calls may return a different one.
      *
      * <p>Channels use this to switch to a more efficient request encoding once the server advertises support for it.
      */
@@ -52,12 +52,12 @@ public interface RequestBody extends Closeable {
 
     /**
      * Returns a body with the same content written as {@code contentType}, or empty if {@code contentType} is not one of
-     * the {@link #supportedContentTypes()} or this content cannot be written as it.
+     * the {@link #supportedContentTypes()}.
      *
-     * <p>Both bodies must stay writable after either is written or closed, so a caller can send this body if the server
-     * rejects the returned one. If the returned body fails to write its content as {@code contentType}, for reasons
-     * other than the output stream failing, this method must return empty afterwards to tell the caller to send this
-     * body instead.
+     * <p>Closing this body releases the returned one too, so callers only close this body. Until then both stay
+     * writable, so a caller can send this body if the server rejects the returned one. If the returned body cannot
+     * write the content as {@code contentType}, its {@link #writeTo(OutputStream)} throws
+     * {@link UnencodableRequestBodyException} and the caller may send this body instead.
      */
     default Optional<RequestBody> withContentType(String contentType) {
         return Optional.empty();
