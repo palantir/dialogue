@@ -148,10 +148,18 @@ final class RequestContentTypeNegotiationChannel implements Channel {
         });
     }
 
-    /**
-     * Returns true if an {@code Accept} field value lists SMILE without marking it not acceptable. Only the first field
-     * line is read, servers send one.
-     */
+    /** Returns true if any {@code Accept} field line lists SMILE without marking it not acceptable. */
+    @SuppressWarnings("ForLoopReplaceableByForEach") // performance sensitive code avoids iterator allocation
+    private static boolean advertisesSmile(List<String> acceptLines) {
+        for (int i = 0; i < acceptLines.size(); i++) {
+            if (advertisesSmile(acceptLines.get(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Returns true if an {@code Accept} field line lists SMILE without marking it not acceptable. */
     @VisibleForTesting
     static boolean advertisesSmile(String accept) {
         for (String mediaRange : MEDIA_RANGE_SPLITTER.split(accept)) {
@@ -188,9 +196,7 @@ final class RequestContentTypeNegotiationChannel implements Channel {
         @Override
         public void onSuccess(Response response) {
             if (negotiation.get() == Negotiation.UNKNOWN
-                    && response.getFirstHeader(HttpHeaders.ACCEPT)
-                            .filter(RequestContentTypeNegotiationChannel::advertisesSmile)
-                            .isPresent()) {
+                    && advertisesSmile(response.headers().get(HttpHeaders.ACCEPT))) {
                 // A rejection always wins, so a host that rejected SMILE is never sent it again
                 negotiation.compareAndSet(Negotiation.UNKNOWN, Negotiation.SMILE);
             }

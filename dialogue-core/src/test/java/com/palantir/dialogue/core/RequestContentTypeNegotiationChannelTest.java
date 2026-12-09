@@ -70,6 +70,15 @@ class RequestContentTypeNegotiationChannelTest {
     }
 
     @Test
+    void readsEveryAcceptFieldLine() {
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON).withHeader(HttpHeaders.ACCEPT, SMILE));
+        delegate.respond(new TestResponse());
+        execute(request());
+        execute(request());
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE);
+    }
+
+    @Test
     void ignoresAdvertisementsWithoutSmile() {
         delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, "*/*, application/*"));
         delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON + ", " + CBOR));
