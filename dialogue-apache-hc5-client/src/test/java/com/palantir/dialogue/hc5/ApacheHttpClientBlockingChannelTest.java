@@ -33,13 +33,16 @@ import java.net.URL;
 import java.net.UnknownHostException;
 import java.util.Comparator;
 import java.util.Map;
+import java.util.stream.Stream;
 import org.apache.hc.core5.http.ClassicHttpRequest;
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.io.support.ClassicRequestBuilder;
 import org.apache.hc.core5.net.URIAuthority;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class ApacheHttpClientBlockingChannelTest {
@@ -146,11 +149,42 @@ class ApacheHttpClientBlockingChannelTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"https://192.168.1.1", "https://localhost/", "https://localhost:12345", "https://[::1]"})
-    void emptyRequestTargetStartsWithSlash(URL base) {
-        ClassicHttpRequest request = new ApacheHttpClientBlockingChannel.RequestFactory(base)
-                .create(TestEndpoint.GET, Request.builder().build());
-        assertThat(request.getPath()).isEqualTo("/");
+    @MethodSource("requestTargets")
+    void getPathStartsWithSlash(URL base, Request request, String expectedPath) {
+        ClassicHttpRequest httpRequest =
+                new ApacheHttpClientBlockingChannel.RequestFactory(base).create(TestEndpoint.GET, request);
+        assertThat(httpRequest.getPath()).isEqualTo(expectedPath);
+        assertThat(httpRequest.getRequestUri()).isEqualTo(expectedPath);
+    }
+
+    private static Stream<Arguments> requestTargets() {
+        Request empty = Request.builder().build();
+        Request wms = wmsRequest();
+        String wmsPath = "/?REQUEST=GetCapabilities&SERVICE=WMS";
+        return Stream.of(
+                Arguments.of("https://192.168.1.1", empty, "/"),
+                Arguments.of("https://192.168.1.1/", empty, "/"),
+                Arguments.of("https://localhost", empty, "/"),
+                Arguments.of("https://localhost/", empty, "/"),
+                Arguments.of("https://localhost/", wms, wmsPath),
+                Arguments.of("https://localhost:12345", empty, "/"),
+                Arguments.of("https://localhost:12345", wms, wmsPath),
+                Arguments.of("https://localhost:12345/", wms, wmsPath),
+                Arguments.of(
+                        "https://www.example.local/path/to/foo/bar",
+                        Request.builder()
+                                .putQueryParams("baz", "quux")
+                                .putQueryParams("hello", "world")
+                                .build(),
+                        "/path/to/foo/bar?baz=quux&hello=world"),
+                Arguments.of("https://[::1]", empty, "/"));
+    }
+
+    private static Request wmsRequest() {
+        return Request.builder()
+                .putQueryParams("REQUEST", "GetCapabilities")
+                .putQueryParams("SERVICE", "WMS")
+                .build();
     }
 
     @ParameterizedTest
@@ -161,10 +195,7 @@ class ApacheHttpClientBlockingChannelTest {
         "https://localhost:12345/api?REQUEST=GetCapabilities&SERVICE=WMS , https://localhost:12345/api/ , ",
     })
     void noPathQueryString(URL expectedUrl, String base) throws Exception {
-        Request wmsRequest = Request.builder()
-                .putQueryParams("REQUEST", "GetCapabilities")
-                .putQueryParams("SERVICE", "WMS")
-                .build();
+        Request wmsRequest = wmsRequest();
         URL baseUrl = new URL(base);
         Endpoint wmsEndpoint = new Endpoint() {
             private final PathTemplate pathTemplate = PathTemplate.builder()
@@ -212,7 +243,7 @@ class ApacheHttpClientBlockingChannelTest {
                 .isEqualTo(expectedRequest.getUri())
                 .asString()
                 .isEqualTo(expectedUrl.toString());
-        assertThat(request.getPath()).isEqualTo(expectedRequest.getPath());
+        assertThat(request.getPath()).isEqualTo(expectedUrl.getFile()).isEqualTo(expectedRequest.getPath());
     }
 
     @Test
