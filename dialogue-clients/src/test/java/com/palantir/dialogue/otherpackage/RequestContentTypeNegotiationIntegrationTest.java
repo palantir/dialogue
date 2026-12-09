@@ -96,7 +96,8 @@ class RequestContentTypeNegotiationIntegrationTest {
         for (int i = 0; i < 3; i++) {
             assertThat(call(client, i)).isEqualTo(SampleObject.of(i));
         }
-        // The rejected SMILE request is transparently resent as JSON, then negotiation stays off
+        // The rejected SMILE request is transparently resent as JSON, and the next request is JSON because only a
+        // later response advertises SMILE again
         assertThat(requestContentTypes).containsExactly(JSON, SMILE, JSON, JSON);
         assertThat(requestBodies)
                 .containsExactly(tree(SampleObject.of(0)), tree(SampleObject.of(1)), tree(SampleObject.of(2)));
@@ -143,7 +144,7 @@ class RequestContentTypeNegotiationIntegrationTest {
 
     /**
      * Starts a server that advertises JSON and SMILE request bodies, but only parses the ones {@code parseable}
-     * allows, rejecting others the way Conjure servers do with 415 and the {@code Conjure:UnsupportedMediaType} error.
+     * allows, rejecting others with 415.
      */
     private SampleServiceBlocking client(Predicate<String> parseable) {
         return DialogueClients.create(Refreshable.only(null))
@@ -168,16 +169,13 @@ class RequestContentTypeNegotiationIntegrationTest {
 
     private void handle(HttpServerExchange exchange, Predicate<String> parseable) throws IOException {
         String contentType = exchange.getRequestHeaders().getFirst(Headers.CONTENT_TYPE);
-        exchange.getResponseHeaders().put(Headers.ACCEPT, JSON + ", " + SMILE);
         if (!parseable.test(contentType)) {
             requestContentTypes.add(contentType);
             exchange.setStatusCode(415);
-            exchange.getResponseHeaders().put(Headers.CONTENT_TYPE, JSON);
-            exchange.getResponseSender()
-                    .send("{\"errorCode\":\"INVALID_ARGUMENT\",\"errorName\":\"Conjure:UnsupportedMediaType\","
-                            + "\"errorInstanceId\":\"00000000-0000-0000-0000-000000000000\",\"parameters\":{}}");
+            exchange.getResponseHeaders().put(Headers.ACCEPT, JSON);
             return;
         }
+        exchange.getResponseHeaders().put(Headers.ACCEPT, JSON + ", " + SMILE);
         ObjectMapper mapper = SMILE.equals(contentType) ? SMILE_MAPPER : JSON_MAPPER;
         JsonNode body = mapper.readTree(exchange.getInputStream());
         requestContentTypes.add(contentType);

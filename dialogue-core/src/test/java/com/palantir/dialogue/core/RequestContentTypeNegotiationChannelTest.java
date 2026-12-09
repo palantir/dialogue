@@ -33,7 +33,6 @@ import com.palantir.dialogue.TestResponse;
 import com.palantir.dialogue.UnencodableRequestBodyException;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -98,12 +97,13 @@ class RequestContentTypeNegotiationChannelTest {
     }
 
     @Test
-    void fallsBackAndDisablesOnUnsupportedMediaType() {
+    void fallsBackOnUnsupportedMediaTypeUntilServerAdvertisesAgain() {
         delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
         TestResponse rejected = unsupportedMediaType();
         delegate.respond(rejected);
         TestResponse retried = new TestResponse();
         delegate.respond(retried);
+        delegate.respond(new TestResponse());
         delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
         delegate.respond(new TestResponse());
 
@@ -112,25 +112,20 @@ class RequestContentTypeNegotiationChannelTest {
         assertThat(rejected.isClosed()).isTrue();
         execute(request());
         execute(request());
-        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE, JSON, JSON, JSON);
+        execute(request());
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE, JSON, JSON, JSON, SMILE);
     }
 
     @Test
-    void returnsUnsupportedMediaTypeWithoutConjureErrorToCaller() throws IOException {
+    void returnsUnsupportedMediaTypeOfResentRequestToCaller() {
         delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
-        String proxyError = "{\"message\":\"Unsupported Content-Encoding\"}";
-        delegate.respond(TestResponse.withBody(proxyError).code(415));
-        delegate.respond(new TestResponse());
+        delegate.respond(unsupportedMediaType());
+        TestResponse rejectedAgain = unsupportedMediaType();
+        delegate.respond(rejectedAgain);
 
         execute(request());
-        Response rejected = execute(request());
-        assertThat(rejected.code()).isEqualTo(415);
-        assertThat(new String(rejected.body().readAllBytes(), StandardCharsets.UTF_8))
-                .isEqualTo(proxyError);
-        rejected.close();
-        execute(request());
-        // Nothing was resent, and negotiation is still enabled
-        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE, SMILE);
+        assertThat(execute(request())).isSameAs(rejectedAgain);
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE, JSON);
     }
 
     @Test
@@ -320,10 +315,7 @@ class RequestContentTypeNegotiationChannelTest {
     }
 
     private static TestResponse unsupportedMediaType() {
-        return TestResponse.withBody(
-                        "{\"errorCode\":\"INVALID_ARGUMENT\",\"errorName\":\"Conjure:UnsupportedMediaType\","
-                                + "\"errorInstanceId\":\"00000000-0000-0000-0000-000000000000\",\"parameters\":{}}")
-                .code(415);
+        return new TestResponse().code(415);
     }
 
     private final class NegotiableBody implements RequestBody {

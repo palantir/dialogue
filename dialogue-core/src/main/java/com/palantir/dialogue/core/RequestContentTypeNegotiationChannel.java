@@ -42,11 +42,7 @@ import com.palantir.logsafe.Preconditions;
 import com.palantir.logsafe.SafeArg;
 import com.palantir.logsafe.logger.SafeLogger;
 import com.palantir.logsafe.logger.SafeLoggerFactory;
-import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.io.InputStream;
-import java.io.SequenceInputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
@@ -60,16 +56,13 @@ import org.jspecify.annotations.Nullable;
  * (RFC 9110 section 12.5.1). Only the content types the Conjure wire specification defines for request bodies, JSON
  * and Smile, are negotiated. What a host advertises applies only to that host and endpoint, and is kept in the host's
  * {@link ChannelState} so it survives the host channel being rebuilt. Until a response advertises a content type the
- * client prefers over the one it sends, bodies are sent as they are. That first useful advertisement is kept for the
- * life of the client. Advertisements of only wildcards or of the content type already sent, for example from a
+ * client prefers over the one it sends, bodies are sent as they are. A useful advertisement is kept until the host
+ * rejects a negotiated body. Advertisements of only wildcards or of the content type already sent, for example from a
  * proxy, are ignored.
  *
- * <p>If the host rejects a negotiated body with {@code 415 Unsupported Media Type} and the
- * {@code Conjure:UnsupportedMediaType} error, which servers only send before invoking the endpoint, the request is
- * resent to it in the original content type and negotiation stays disabled for that host and endpoint, ignoring any
- * later advertisements. Any other 415 is returned to the caller. Servers that parse every body as the default content
- * type without checking its {@code Content-Type} answer a negotiated body some other way, so a server must only
- * advertise an encoding if every server behind its URI accepts it. If the negotiated body throws
+ * <p>If the host answers a negotiated body with {@code 415 Unsupported Media Type}, which servers only send before
+ * invoking the endpoint, the request is resent to it in the original content type, and bodies for that host and
+ * endpoint are sent as they are until it advertises again. If the negotiated body throws
  * {@link UnencodableRequestBodyException}, the request is resent in the original content type.
  */
 final class RequestContentTypeNegotiationChannel implements Channel {
@@ -81,14 +74,6 @@ final class RequestContentTypeNegotiationChannel implements Channel {
 
     private static final ChannelState.Key<HostState> KEY = new ChannelState.Key<>(HostState.class);
     private static final int UNSUPPORTED_MEDIA_TYPE = 415;
-    /**
-     * The Conjure error a server sends when it rejects a request body's content type before invoking the endpoint. A
-     * bare 415 may come from a proxy or concern the request's Content-Encoding, so it is not enough to resend.
-     */
-    private static final Pattern UNSUPPORTED_MEDIA_TYPE_ERROR =
-            Pattern.compile("\"errorName\"\\s*:\\s*\"Conjure:UnsupportedMediaType\"");
-    /** Conjure error bodies are small, a rejection is recognized from at most this many bytes. */
-    private static final int MAX_ERROR_PREFIX_BYTES = 8 * 1024;
     /** Content types the Conjure wire specification defines for structured request bodies. */
     private static final ImmutableSet<String> NEGOTIABLE_CONTENT_TYPES =
             ImmutableSet.of("application/json", "application/x-jackson-smile");
@@ -128,9 +113,6 @@ final class RequestContentTypeNegotiationChannel implements Channel {
             return delegate.execute(endpoint, request);
         }
         EndpointState endpointState = state.endpoints.get(endpoint);
-        if (endpointState.disabled) {
-            return delegate.execute(endpoint, request);
-        }
         ImmutableList<String> accepted = endpointState.acceptedContentTypes;
         if (accepted == null) {
             if (endpointState.observed == null) {
@@ -190,24 +172,13 @@ final class RequestContentTypeNegotiationChannel implements Channel {
         if (response.code() != UNSUPPORTED_MEDIA_TYPE) {
             return Futures.immediateFuture(response);
         }
-        byte[] prefix;
-        try {
-            prefix = response.body().readNBytes(MAX_ERROR_PREFIX_BYTES);
-        } catch (IOException e) {
-            response.close();
-            return Futures.immediateFailedFuture(e);
-        }
-        if (!UNSUPPORTED_MEDIA_TYPE_ERROR
-                .matcher(new String(prefix, StandardCharsets.UTF_8))
-                .find()) {
-            return Futures.immediateFuture(new PrefixedResponse(response, prefix));
-        }
         response.close();
-        if (!endpointState.disabled) {
-            endpointState.disabled = true;
+        if (endpointState.acceptedContentTypes != null) {
+            endpointState.acceptedContentTypes = null;
+            endpointState.negotiation = null;
             log.info(
-                    "Server rejected a request content type it advertised, disabling request content type "
-                            + "negotiation for this host and endpoint",
+                    "Server rejected a request content type it advertised, sending the original content type to this "
+                            + "host and endpoint until it advertises again",
                     SafeArg.of("serviceName", endpoint.serviceName()),
                     SafeArg.of("endpointName", endpoint.endpointName()),
                     SafeArg.of("contentType", rejected));
@@ -284,7 +255,10 @@ final class RequestContentTypeNegotiationChannel implements Channel {
     private static final class EndpointState {
         private final FutureCallback<Response> acceptObserver = new AcceptObserver(this);
 
-        /** Content types the host accepts for this endpoint, or null until it advertises something useful. */
+        /**
+         * Content types the host accepts for this endpoint, or null until it advertises something useful and again
+         * once it rejects a negotiated body.
+         */
         private volatile @Nullable ImmutableList<String> acceptedContentTypes;
 
         /** The content type chosen for the most recent {@link RequestBody#supportedContentTypes()}. */
@@ -295,9 +269,6 @@ final class RequestContentTypeNegotiationChannel implements Channel {
          * advertisement is useful. Only the content types are kept, never the body.
          */
         private volatile @Nullable Negotiation observed;
-
-        /** Set once the host has rejected a negotiated content type. */
-        private volatile boolean disabled;
 
         @Nullable
         String preferredContentType(List<String> supported, ImmutableList<String> accepted) {
@@ -336,52 +307,6 @@ final class RequestContentTypeNegotiationChannel implements Channel {
 
         @Override
         public void onFailure(Throwable _throwable) {}
-    }
-
-    /** A response whose body starts with bytes already read from the delegate's body. */
-    private static final class PrefixedResponse implements Response {
-        private final Response delegate;
-        private final InputStream body;
-
-        PrefixedResponse(Response delegate, byte[] prefix) {
-            this.delegate = delegate;
-            this.body = new SequenceInputStream(new ByteArrayInputStream(prefix), delegate.body());
-        }
-
-        @Override
-        public InputStream body() {
-            return body;
-        }
-
-        @Override
-        public int code() {
-            return delegate.code();
-        }
-
-        @Override
-        public ListMultimap<String, String> headers() {
-            return delegate.headers();
-        }
-
-        @Override
-        public Optional<String> getFirstHeader(String header) {
-            return delegate.getFirstHeader(header);
-        }
-
-        @Override
-        public ResponseAttachments attachments() {
-            return delegate.attachments();
-        }
-
-        @Override
-        public void close() {
-            delegate.close();
-        }
-
-        @Override
-        public String toString() {
-            return "PrefixedResponse{delegate=" + delegate + '}';
-        }
     }
 
     /** Marks a negotiated attempt that must be resent in the original content type, never returned to callers. */
