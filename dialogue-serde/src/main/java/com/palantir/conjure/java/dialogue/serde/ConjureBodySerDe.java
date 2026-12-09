@@ -16,6 +16,7 @@
 
 package com.palantir.conjure.java.dialogue.serde;
 
+import com.fasterxml.jackson.core.JsonGenerationException;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.CaffeineSpec;
 import com.github.benmanes.caffeine.cache.LoadingCache;
@@ -224,11 +225,11 @@ final class ConjureBodySerDe implements BodySerDe {
         EncodingSerializerRegistry(
                 Encoding defaultEncoding, List<Encoding> encodingsSortedByWeight, TypeMarker<T> token) {
             this.token = token;
-            this.defaultEncoding = EncodingSerializerContainer.eager(defaultEncoding, token);
+            this.defaultEncoding = new EncodingSerializerContainer<>(defaultEncoding, token);
             this.encodings = encodingsSortedByWeight.stream()
                     .map(encoding -> encoding.equals(defaultEncoding)
                             ? this.defaultEncoding
-                            : EncodingSerializerContainer.lazy(encoding, token))
+                            : new EncodingSerializerContainer<>(encoding, token))
                     .collect(ImmutableList.toImmutableList());
             this.supportedContentTypes = supportedContentTypes(encodings);
         }
@@ -295,12 +296,16 @@ final class ConjureBodySerDe implements BodySerDe {
             try {
                 encoding.serializer().serialize(value, output);
             } catch (IOException | RuntimeException e) {
-                if (!isUnsupportedByEncoding(e)) {
+                if (isUnsupportedByEncoding(e)) {
+                    // SMILE and CBOR cannot write raw values, which a type may hold in any of its values. Stop
+                    // offering this encoding for the type so the caller resends in the default one.
+                    registry.markUnencodable(encoding);
+                } else if (!isRejectedByGenerator(e)) {
                     throw e;
                 }
-                // Some values can only be written as the default encoding, for example SMILE and CBOR cannot write
-                // raw values. Stop offering this encoding for the type so the caller can resend in the default one.
-                registry.markUnencodable(encoding);
+                // Generators reject some values the default encoding writes, for example SMILE rejects strings
+                // with unpaired surrogates, so only this value is resent in the default encoding. Either way the
+                // SMILE generator has written its header and no complete value, which the server cannot parse.
                 throw new UnencodableRequestBodyException(contentType(), e);
             }
         }
@@ -354,31 +359,38 @@ final class ConjureBodySerDe implements BodySerDe {
         return false;
     }
 
+    /**
+     * Returns true if a generator rejected the value it was asked to write. Unlike stream failures, the same value may
+     * still be written by another encoding.
+     */
+    private static boolean isRejectedByGenerator(Throwable throwable) {
+        for (Throwable cause : Throwables.getCausalChain(throwable)) {
+            if (cause instanceof JsonGenerationException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static final class EncodingSerializerContainer<T> {
 
         private final Encoding encoding;
-        private final Supplier<Encoding.Serializer<T>> serializer;
+        /**
+         * Created on first use by {@link LazilyInitializedEncoding}, so encodings other than the default cost nothing
+         * until a server advertises support for them.
+         */
+        private final Encoding.Serializer<T> serializer;
 
         /** Cleared once this encoding fails to write a value of the type, which only happens to some values. */
         private volatile boolean encodable = true;
 
-        private EncodingSerializerContainer(Encoding encoding, Supplier<Encoding.Serializer<T>> serializer) {
+        EncodingSerializerContainer(Encoding encoding, TypeMarker<T> token) {
             this.encoding = encoding;
-            this.serializer = serializer;
-        }
-
-        static <T> EncodingSerializerContainer<T> eager(Encoding encoding, TypeMarker<T> token) {
-            Encoding.Serializer<T> serializer = encoding.serializer(token);
-            return new EncodingSerializerContainer<>(encoding, () -> serializer);
-        }
-
-        /** Encodings other than the default are only used once a server advertises support for them. */
-        static <T> EncodingSerializerContainer<T> lazy(Encoding encoding, TypeMarker<T> token) {
-            return new EncodingSerializerContainer<>(encoding, Suppliers.memoize(() -> encoding.serializer(token)));
+            this.serializer = encoding.serializer(token);
         }
 
         Encoding.Serializer<T> serializer() {
-            return serializer.get();
+            return serializer;
         }
     }
 

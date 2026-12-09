@@ -191,6 +191,29 @@ public class ConjureBodySerDeTest {
     }
 
     @Test
+    public void testRequestBodyKeepsOfferingEncodingThatRejectsOneValue() throws IOException {
+        TypeMarker<Map<String, Object>> type = new TypeMarker<>() {};
+        Serializer<Map<String, Object>> serializer =
+                DefaultConjureRuntime.builder().build().bodySerDe().serializer(type);
+        RequestBody body = serializer.serialize(Map.of("value", "x\uD800y"));
+
+        // SMILE rejects unpaired surrogates, which other values of the type may not contain
+        RequestBody smile = body.withContentType("application/x-jackson-smile").orElseThrow();
+        ByteArrayOutputStream written = new ByteArrayOutputStream();
+        assertThatThrownBy(() -> smile.writeTo(written))
+                .isInstanceOf(UnencodableRequestBodyException.class)
+                .satisfies(e -> assertThat(((UnencodableRequestBodyException) e).contentType())
+                        .isEqualTo("application/x-jackson-smile"));
+        // The server may receive what was written, which must not be empty
+        assertThat(written.size()).isPositive();
+        assertThat(body.withContentType("application/x-jackson-smile")).isPresent();
+
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        body.writeTo(bytes);
+        assertThat(bytes.toString(StandardCharsets.UTF_8)).isEqualTo("{\"value\":\"x\\uD800y\"}");
+    }
+
+    @Test
     public void testRequestBodySingleEncodingIsNotNegotiable() {
         RequestBody body = conjureBodySerDe("application/json").serializer(TYPE).serialize("test");
         assertThat(body.supportedContentTypes()).isEmpty();

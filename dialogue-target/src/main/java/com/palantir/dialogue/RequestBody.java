@@ -54,10 +54,11 @@ public interface RequestBody extends Closeable {
      * Returns a body with the same content written as {@code contentType}, or empty if {@code contentType} is not one of
      * the {@link #supportedContentTypes()}.
      *
-     * <p>Callers close the returned body once they are done with it, and closing it leaves this body writable, so a
-     * caller can still send this body if the server rejects the returned one. If the returned body cannot
-     * write the content as {@code contentType}, its {@link #writeTo(OutputStream)} throws
-     * {@link UnencodableRequestBodyException} and the caller may send this body instead.
+     * <p>Returns this body if it is already written as {@code contentType}. Callers close a returned body that is not
+     * this body once they are done with it, and closing it leaves this body writable, so a caller can still send this
+     * body if the server rejects the returned one. If the returned body cannot write the content as
+     * {@code contentType}, its {@link #writeTo(OutputStream)} throws {@link UnencodableRequestBodyException} and the
+     * caller may send this body instead.
      */
     default Optional<RequestBody> withContentType(String contentType) {
         return Optional.empty();

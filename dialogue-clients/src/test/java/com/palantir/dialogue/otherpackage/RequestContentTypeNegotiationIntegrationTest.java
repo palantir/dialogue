@@ -30,8 +30,10 @@ import com.palantir.conjure.java.config.ssl.SslSocketFactories;
 import com.palantir.conjure.java.dialogue.serde.DefaultConjureRuntime;
 import com.palantir.conjure.java.serialization.ObjectMappers;
 import com.palantir.dialogue.Channel;
+import com.palantir.dialogue.Endpoint;
 import com.palantir.dialogue.EndpointChannel;
 import com.palantir.dialogue.EndpointChannelFactory;
+import com.palantir.dialogue.HttpMethod;
 import com.palantir.dialogue.Request;
 import com.palantir.dialogue.RequestBody;
 import com.palantir.dialogue.Response;
@@ -39,6 +41,7 @@ import com.palantir.dialogue.Serializer;
 import com.palantir.dialogue.TestConfigurations;
 import com.palantir.dialogue.TestEndpoint;
 import com.palantir.dialogue.TypeMarker;
+import com.palantir.dialogue.UrlBuilder;
 import com.palantir.dialogue.clients.DialogueClients;
 import com.palantir.dialogue.example.SampleObject;
 import com.palantir.dialogue.example.SampleServiceBlocking;
@@ -48,13 +51,17 @@ import io.undertow.server.HttpServerExchange;
 import io.undertow.server.handlers.BlockingHandler;
 import io.undertow.util.Headers;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
+import java.util.zip.GZIPInputStream;
 import javax.net.ssl.SSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -68,6 +75,7 @@ class RequestContentTypeNegotiationIntegrationTest {
 
     private final List<String> requestContentTypes = new CopyOnWriteArrayList<>();
     private final List<JsonNode> requestBodies = new CopyOnWriteArrayList<>();
+    private final List<String> requestContentEncodings = new CopyOnWriteArrayList<>();
     private Undertow undertow;
 
     @AfterEach
@@ -105,11 +113,7 @@ class RequestContentTypeNegotiationIntegrationTest {
 
     @Test
     void resends_as_json_when_smile_cannot_encode_body() {
-        ServiceConfiguration serviceConfig = startServer(_contentType -> true);
-        Channel channel = DialogueClients.create(Refreshable.only(null))
-                .withUserAgent(TestConfigurations.AGENT)
-                .getNonReloadingChannel("test", ClientConfigurations.of(serviceConfig));
-        EndpointChannel endpoint = ((EndpointChannelFactory) channel).endpoint(TestEndpoint.POST);
+        EndpointChannel endpoint = endpoint(startServer(_contentType -> true), TestEndpoint.POST);
         Serializer<Map<String, Object>> serializer =
                 DefaultConjureRuntime.builder().build().bodySerDe().serializer(new TypeMarker<>() {});
 
@@ -124,6 +128,74 @@ class RequestContentTypeNegotiationIntegrationTest {
         assertThat(requestContentTypes).containsExactly(JSON, JSON, JSON);
         assertThat(requestBodies)
                 .containsExactly(tree(Map.of("value", 1)), tree(Map.of("raw", 2)), tree(Map.of("value", 3)));
+    }
+
+    @Test
+    void resends_value_smile_rejects_as_json_and_keeps_smile_for_the_type() {
+        EndpointChannel endpoint = endpoint(startServer(_contentType -> true), TestEndpoint.POST);
+        Serializer<Map<String, Object>> serializer =
+                DefaultConjureRuntime.builder().build().bodySerDe().serializer(new TypeMarker<>() {});
+        // SMILE cannot write unpaired surrogates, JSON escapes them
+        String unpaired = "x\uD800y";
+
+        send(endpoint, serializer.serialize(Map.of("value", 1)));
+        send(endpoint, serializer.serialize(Map.of("value", unpaired)));
+        send(endpoint, serializer.serialize(Map.of("value", 3)));
+
+        assertThat(serializer.serialize(Map.of()).supportedContentTypes()).contains(SMILE);
+        assertThat(requestContentTypes).containsExactly(JSON, JSON, SMILE);
+        assertThat(requestBodies)
+                .containsExactly(tree(Map.of("value", 1)), tree(Map.of("value", unpaired)), tree(Map.of("value", 3)));
+    }
+
+    @Test
+    void resends_optional_body_as_json_when_smile_cannot_encode_it() {
+        EndpointChannel endpoint = endpoint(startServer(_contentType -> true), TestEndpoint.POST);
+        Serializer<Optional<Map<String, Object>>> serializer =
+                DefaultConjureRuntime.builder().build().bodySerDe().serializer(new TypeMarker<>() {});
+
+        send(endpoint, serializer.serialize(Optional.of(Map.of("value", 1))));
+        send(endpoint, serializer.serialize(Optional.of(Map.of("raw", new RawValue("2")))));
+
+        assertThat(requestContentTypes).containsExactly(JSON, JSON);
+        assertThat(requestBodies).containsExactly(tree(Map.of("value", 1)), tree(Map.of("raw", 2)));
+    }
+
+    @Test
+    void compressed_bodies_fall_back_to_json_when_server_rejects_smile() {
+        EndpointChannel endpoint = endpoint(startServer(JSON::equals), CompressedEndpoint.POST);
+        Serializer<Map<String, Object>> serializer =
+                DefaultConjureRuntime.builder().build().bodySerDe().serializer(new TypeMarker<>() {});
+
+        send(endpoint, serializer.serialize(Map.of("value", 1)));
+        send(endpoint, serializer.serialize(Map.of("value", 2)));
+
+        assertThat(requestContentTypes).containsExactly(JSON, SMILE, JSON);
+        assertThat(requestContentEncodings).containsExactly("gzip", "gzip", "gzip");
+        assertThat(requestBodies).containsExactly(tree(Map.of("value", 1)), tree(Map.of("value", 2)));
+    }
+
+    @Test
+    void compressed_bodies_resend_as_json_when_smile_cannot_encode_them() {
+        EndpointChannel endpoint = endpoint(startServer(_contentType -> true), CompressedEndpoint.POST);
+        Serializer<Map<String, Object>> serializer =
+                DefaultConjureRuntime.builder().build().bodySerDe().serializer(new TypeMarker<>() {});
+
+        send(endpoint, serializer.serialize(Map.of("value", 1)));
+        send(endpoint, serializer.serialize(Map.of("raw", new RawValue("2"))));
+        send(endpoint, serializer.serialize(Map.of("value", 3)));
+
+        // Only requests the server parsed are recorded, the truncated SMILE attempt cannot be parsed
+        assertThat(requestContentTypes).containsExactly(JSON, JSON, JSON);
+        assertThat(requestBodies)
+                .containsExactly(tree(Map.of("value", 1)), tree(Map.of("raw", 2)), tree(Map.of("value", 3)));
+    }
+
+    private EndpointChannel endpoint(ServiceConfiguration serviceConfig, Endpoint endpoint) {
+        Channel channel = DialogueClients.create(Refreshable.only(null))
+                .withUserAgent(TestConfigurations.AGENT)
+                .getNonReloadingChannel("test", ClientConfigurations.of(serviceConfig));
+        return ((EndpointChannelFactory) channel).endpoint(endpoint);
     }
 
     private static void send(EndpointChannel endpoint, RequestBody body) {
@@ -169,6 +241,9 @@ class RequestContentTypeNegotiationIntegrationTest {
 
     private void handle(HttpServerExchange exchange, Predicate<String> parseable) throws IOException {
         String contentType = exchange.getRequestHeaders().getFirst(Headers.CONTENT_TYPE);
+        if (exchange.getRequestHeaders().contains(Headers.CONTENT_ENCODING)) {
+            requestContentEncodings.add(exchange.getRequestHeaders().getFirst(Headers.CONTENT_ENCODING));
+        }
         if (!parseable.test(contentType)) {
             requestContentTypes.add(contentType);
             exchange.setStatusCode(415);
@@ -177,10 +252,46 @@ class RequestContentTypeNegotiationIntegrationTest {
         }
         exchange.getResponseHeaders().put(Headers.ACCEPT, JSON + ", " + SMILE);
         ObjectMapper mapper = SMILE.equals(contentType) ? SMILE_MAPPER : JSON_MAPPER;
-        JsonNode body = mapper.readTree(exchange.getInputStream());
+        String contentEncoding = exchange.getRequestHeaders().getFirst(Headers.CONTENT_ENCODING);
+        InputStream input = "gzip".equals(contentEncoding)
+                ? new GZIPInputStream(exchange.getInputStream())
+                : exchange.getInputStream();
+        JsonNode body = mapper.readTree(input);
         requestContentTypes.add(contentType);
         requestBodies.add(body);
         exchange.getResponseHeaders().put(Headers.CONTENT_TYPE, JSON);
         exchange.getResponseSender().send(JSON_MAPPER.writeValueAsString(body));
+    }
+
+    private enum CompressedEndpoint implements Endpoint {
+        POST;
+
+        @Override
+        public HttpMethod httpMethod() {
+            return HttpMethod.POST;
+        }
+
+        @Override
+        public void renderPath(Map<String, String> _params, UrlBuilder _url) {}
+
+        @Override
+        public String serviceName() {
+            return "service";
+        }
+
+        @Override
+        public String endpointName() {
+            return "compressed";
+        }
+
+        @Override
+        public String version() {
+            return "1.0.0";
+        }
+
+        @Override
+        public Set<String> tags() {
+            return Set.of("compress-request");
+        }
     }
 }

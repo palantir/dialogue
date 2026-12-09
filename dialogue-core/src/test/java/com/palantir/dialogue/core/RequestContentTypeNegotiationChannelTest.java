@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ListMultimap;
 import com.google.common.net.HttpHeaders;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
@@ -28,10 +29,12 @@ import com.palantir.dialogue.Endpoint;
 import com.palantir.dialogue.Request;
 import com.palantir.dialogue.RequestBody;
 import com.palantir.dialogue.Response;
+import com.palantir.dialogue.ResponseAttachments;
 import com.palantir.dialogue.TestEndpoint;
 import com.palantir.dialogue.TestResponse;
 import com.palantir.dialogue.UnencodableRequestBodyException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -211,14 +214,57 @@ class RequestContentTypeNegotiationChannelTest {
     }
 
     @Test
-    void disabledBySystemProperty() {
-        System.setProperty(RequestContentTypeNegotiationChannel.DISABLED_PROPERTY, "true");
-        try {
-            assertThat(RequestContentTypeNegotiationChannel.create(delegate, new ChannelState()))
-                    .isSameAs(delegate);
-        } finally {
-            System.clearProperty(RequestContentTypeNegotiationChannel.DISABLED_PROPERTY);
+    void canBeDisabled() {
+        assertThat(RequestContentTypeNegotiationChannel.create(delegate, new ChannelState(), true))
+                .isSameAs(delegate);
+        assertThat(RequestContentTypeNegotiationChannel.create(delegate, new ChannelState(), false))
+                .isNotSameAs(delegate);
+    }
+
+    @Test
+    void ignoresAdvertisementsWhenNoNegotiableTypeIsPreferredOverTheBody() {
+        // For example a type that can no longer be written as SMILE, or a client that prefers JSON
+        for (List<String> supported : List.of(ImmutableList.of(JSON, CBOR), ImmutableList.of(JSON, SMILE))) {
+            HeaderCountingResponse advertising =
+                    new HeaderCountingResponse(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON + ", " + SMILE));
+            delegate.respond(advertising);
+            delegate.respond(new TestResponse());
+            execute(request(supported));
+            execute(request(supported));
+            assertThat(advertising.headerCalls).as("%s", supported).isZero();
         }
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, JSON, JSON, JSON);
+    }
+
+    @Test
+    void observesTheMostRecentBodySent() {
+        List<String> smileDefault = ImmutableList.of(JSON, SMILE);
+        delegate.respond(new TestResponse());
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON));
+        delegate.respond(new TestResponse());
+
+        execute(request());
+        // Advertising only JSON is useful to a body sent as SMILE that prefers JSON
+        execute(Request.builder()
+                .body(new NegotiableBody(SMILE, true, smileDefault))
+                .build());
+        execute(Request.builder()
+                .body(new NegotiableBody(SMILE, true, smileDefault))
+                .build());
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE, JSON);
+    }
+
+    @Test
+    void closesNegotiatedBodyWhenDelegateThrows() {
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
+        IllegalStateException failure = new IllegalStateException("Channel failed");
+        delegate.throwing(failure);
+
+        execute(request());
+        assertThatThrownBy(() -> execute(request())).isSameAs(failure);
+        assertThat(bodies).hasSize(3);
+        assertThat(bodies.get(1).closed).as("original").isFalse();
+        assertThat(bodies.get(2).closed).as("negotiated").isTrue();
     }
 
     @Test
@@ -296,6 +342,8 @@ class RequestContentTypeNegotiationChannelTest {
                 .containsExactly(JSON, SMILE);
         assertThat(RequestContentTypeNegotiationChannel.parseAccept(ImmutableList.of("application/cbor;q=0.001")))
                 .isEmpty();
+        assertThat(RequestContentTypeNegotiationChannel.parseAccept(ImmutableList.of(SMILE + ";q=0.0000, " + JSON)))
+                .containsExactly(JSON);
         assertThat(RequestContentTypeNegotiationChannel.parseAccept(ImmutableList.of("Application/X-Jackson-Smile")))
                 .containsExactly(SMILE);
         assertThat(RequestContentTypeNegotiationChannel.parseAccept(ImmutableList.of(JSON, SMILE)))
@@ -379,10 +427,57 @@ class RequestContentTypeNegotiationChannelTest {
             responses.add(() -> Futures.immediateFailedFuture(failure.get()));
         }
 
+        void throwing(RuntimeException failure) {
+            responses.add(() -> {
+                throw failure;
+            });
+        }
+
         @Override
         public ListenableFuture<Response> execute(Endpoint _endpoint, Request request) {
             sentContentTypes.add(request.body().orElseThrow().contentType());
             return responses.remove().get();
+        }
+    }
+
+    private static final class HeaderCountingResponse implements Response {
+        private final Response delegate;
+        private int headerCalls;
+
+        HeaderCountingResponse(Response delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public InputStream body() {
+            return delegate.body();
+        }
+
+        @Override
+        public int code() {
+            return delegate.code();
+        }
+
+        @Override
+        public ListMultimap<String, String> headers() {
+            headerCalls++;
+            return delegate.headers();
+        }
+
+        @Override
+        public Optional<String> getFirstHeader(String header) {
+            headerCalls++;
+            return delegate.getFirstHeader(header);
+        }
+
+        @Override
+        public ResponseAttachments attachments() {
+            return delegate.attachments();
+        }
+
+        @Override
+        public void close() {
+            delegate.close();
         }
     }
 }

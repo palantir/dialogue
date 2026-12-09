@@ -30,6 +30,7 @@ import com.google.common.net.HttpHeaders;
 import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.RateLimiter;
 import com.palantir.dialogue.Channel;
 import com.palantir.dialogue.Endpoint;
 import com.palantir.dialogue.Request;
@@ -69,20 +70,21 @@ final class RequestContentTypeNegotiationChannel implements Channel {
 
     private static final SafeLogger log = SafeLoggerFactory.get(RequestContentTypeNegotiationChannel.class);
 
-    @VisibleForTesting
-    static final String DISABLED_PROPERTY = "dialogue.request-content-type-negotiation.disabled";
+    private static final String DISABLED_PROPERTY = "dialogue.request-content-type-negotiation.disabled";
 
     private static final ChannelState.Key<HostState> KEY = new ChannelState.Key<>(HostState.class);
     private static final int UNSUPPORTED_MEDIA_TYPE = 415;
     /** Content types the Conjure wire specification defines for structured request bodies. */
     private static final ImmutableSet<String> NEGOTIABLE_CONTENT_TYPES =
             ImmutableSet.of("application/json", "application/x-jackson-smile");
+    /** A host behind one address may mix servers that do and do not accept a content type, rejecting it often. */
+    private static final RateLimiter REJECTED_LOGGING_LIMITER = RateLimiter.create(1);
 
     private static final Splitter ACCEPT_SPLITTER =
             Splitter.on(',').trimResults().omitEmptyStrings();
     private static final Splitter PARAMETER_SPLITTER = Splitter.on(';').trimResults();
-    /** RFC 9110 section 12.4.2 weights allow up to three decimal places. */
-    private static final Pattern ZERO_WEIGHT = Pattern.compile("0(\\.0{0,3})?");
+    /** RFC 9110 section 12.4.2 weights allow up to three decimal places, more zeros are still zero. */
+    private static final Pattern ZERO_WEIGHT = Pattern.compile("0(\\.0*)?");
 
     private final Channel delegate;
     private final HostState state;
@@ -93,7 +95,12 @@ final class RequestContentTypeNegotiationChannel implements Channel {
     }
 
     static Channel create(Channel delegate, ChannelState channelState) {
-        if (Boolean.getBoolean(DISABLED_PROPERTY)) {
+        return create(delegate, channelState, Boolean.getBoolean(DISABLED_PROPERTY));
+    }
+
+    @VisibleForTesting
+    static Channel create(Channel delegate, ChannelState channelState, boolean disabled) {
+        if (disabled) {
             return delegate;
         }
         return new RequestContentTypeNegotiationChannel(delegate, channelState.getState(KEY, HostState::create));
@@ -109,22 +116,38 @@ final class RequestContentTypeNegotiationChannel implements Channel {
         List<String> supported = body.supportedContentTypes();
         // Bodies must be repeatable so the original can be resent if the server rejects the negotiated one. Explicit
         // headers describe the original body.
-        if (supported.isEmpty() || !body.repeatable() || hasBodyHeaders(request)) {
+        if (!prefersNegotiable(supported, body.contentType()) || !body.repeatable() || hasBodyHeaders(request)) {
             return delegate.execute(endpoint, request);
         }
         EndpointState endpointState = state.endpoints.get(endpoint);
         ImmutableList<String> accepted = endpointState.acceptedContentTypes;
         if (accepted == null) {
-            if (endpointState.observed == null) {
-                endpointState.observed = new Negotiation(supported, body.contentType());
-            }
+            endpointState.observe(supported, body.contentType());
             return DialogueFutures.addDirectCallback(delegate.execute(endpoint, request), endpointState.acceptObserver);
         }
         String preferred = endpointState.preferredContentType(supported, accepted);
-        if (preferred == null || preferred.equals(body.contentType())) {
+        if (preferred == null || preferred.equalsIgnoreCase(body.contentType())) {
             return delegate.execute(endpoint, request);
         }
         return executeNegotiated(endpoint, endpointState, request, body, preferred);
+    }
+
+    /**
+     * Returns true if {@code supported} ranks a content type that may be negotiated ahead of {@code contentType}, the
+     * only case where an advertisement can change what is sent.
+     */
+    @SuppressWarnings("ForLoopReplaceableByForEach") // performance sensitive code avoids iterator allocation
+    private static boolean prefersNegotiable(List<String> supported, String contentType) {
+        for (int i = 0; i < supported.size(); i++) {
+            String candidate = supported.get(i);
+            if (candidate.equalsIgnoreCase(contentType)) {
+                return false;
+            }
+            if (NEGOTIABLE_CONTENT_TYPES.contains(Ascii.toLowerCase(candidate))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean hasBodyHeaders(Request request) {
@@ -142,7 +165,15 @@ final class RequestContentTypeNegotiationChannel implements Channel {
         RequestBody negotiatedBody = maybeNegotiatedBody.get();
         Request negotiated =
                 Request.builder().from(request).body(negotiatedBody).build();
-        ListenableFuture<Response> sent = delegate.execute(endpoint, negotiated);
+        ListenableFuture<Response> sent;
+        try {
+            sent = delegate.execute(endpoint, negotiated);
+        } catch (RuntimeException e) {
+            if (negotiatedBody != body) {
+                negotiatedBody.close();
+            }
+            throw e;
+        }
         if (negotiatedBody != body) {
             // The caller only closes the original body, which shares nothing with this one once its attempt is done.
             DialogueFutures.addDirectListener(sent, negotiatedBody::close);
@@ -157,7 +188,10 @@ final class RequestContentTypeNegotiationChannel implements Channel {
                         : fallbackIfUnsupported(endpoint, endpointState, response, request, preferred));
     }
 
-    /** Only this attempt's own body failing to encode is safe to resend, the server cannot have parsed it. */
+    /**
+     * Only this attempt's own body failing to encode is safe to resend. The server may still receive what it wrote, a
+     * truncated body that {@link UnencodableRequestBodyException} guarantees it cannot parse.
+     */
     private static ListenableFuture<Response> resendIfUnencodable(Throwable throwable) {
         for (Throwable cause : Throwables.getCausalChain(throwable)) {
             if (cause instanceof UnencodableRequestBodyException) {
@@ -173,9 +207,8 @@ final class RequestContentTypeNegotiationChannel implements Channel {
             return Futures.immediateFuture(response);
         }
         response.close();
-        if (endpointState.acceptedContentTypes != null) {
-            endpointState.acceptedContentTypes = null;
-            endpointState.negotiation = null;
+        endpointState.acceptedContentTypes = null;
+        if (REJECTED_LOGGING_LIMITER.tryAcquire()) {
             log.info(
                     "Server rejected a request content type it advertised, sending the original content type to this "
                             + "host and endpoint until it advertises again",
@@ -261,23 +294,33 @@ final class RequestContentTypeNegotiationChannel implements Channel {
          */
         private volatile @Nullable ImmutableList<String> acceptedContentTypes;
 
-        /** The content type chosen for the most recent {@link RequestBody#supportedContentTypes()}. */
+        /** The content type chosen for the most recent accepted and supported content types. */
         private volatile @Nullable Negotiation negotiation;
 
         /**
-         * The content types of the first negotiable body sent, which tell the {@link AcceptObserver} whether an
-         * advertisement is useful. Only the content types are kept, never the body.
+         * The content types of the most recent negotiable body sent without negotiating, which tell the
+         * {@link AcceptObserver} whether an advertisement is useful. Only the content types are kept, never the body.
          */
-        private volatile @Nullable Negotiation observed;
+        private volatile @Nullable Observed observed;
+
+        /** Bodies of one type share one list until the type stops offering an encoding, so this rarely allocates. */
+        @SuppressWarnings("ReferenceEquality")
+        void observe(List<String> supported, String contentType) {
+            Observed current = observed;
+            if (current == null || current.supported != supported || !current.sent.equals(contentType)) {
+                observed = new Observed(supported, contentType);
+            }
+        }
 
         @Nullable
+        @SuppressWarnings("ReferenceEquality") // a cleared and readvertised accepted list is a different instance
         String preferredContentType(List<String> supported, ImmutableList<String> accepted) {
             Negotiation current = negotiation;
-            if (current != null && current.supported.equals(supported)) {
+            if (current != null && current.accepted == accepted && current.supported.equals(supported)) {
                 return current.preferred;
             }
             String preferred = RequestContentTypeNegotiationChannel.preferredContentType(supported, accepted);
-            negotiation = new Negotiation(supported, preferred);
+            negotiation = new Negotiation(supported, accepted, preferred);
             return preferred;
         }
     }
@@ -291,7 +334,7 @@ final class RequestContentTypeNegotiationChannel implements Channel {
 
         @Override
         public void onSuccess(Response response) {
-            Negotiation sent = state.observed;
+            Observed sent = state.observed;
             // Avoid Response.headers() unless the response advertises, it may copy every header of every response.
             if (state.acceptedContentTypes != null
                     || sent == null
@@ -300,7 +343,7 @@ final class RequestContentTypeNegotiationChannel implements Channel {
             }
             ImmutableList<String> parsed = parseAccept(response.headers().get(HttpHeaders.ACCEPT));
             String preferred = preferredContentType(sent.supported, parsed);
-            if (preferred != null && !preferred.equalsIgnoreCase(sent.preferred)) {
+            if (preferred != null && !preferred.equalsIgnoreCase(sent.sent)) {
                 state.acceptedContentTypes = parsed;
             }
         }
@@ -338,14 +381,27 @@ final class RequestContentTypeNegotiationChannel implements Channel {
         public void close() {}
     }
 
-    /** A body's {@link RequestBody#supportedContentTypes()} and the content type to send for them. */
+    /** A body's {@link RequestBody#supportedContentTypes()}, what the host accepts, and the content type to send. */
     private static final class Negotiation {
         private final List<String> supported;
+        private final ImmutableList<String> accepted;
         private final @Nullable String preferred;
 
-        Negotiation(List<String> supported, @Nullable String preferred) {
+        Negotiation(List<String> supported, ImmutableList<String> accepted, @Nullable String preferred) {
             this.supported = supported;
+            this.accepted = accepted;
             this.preferred = preferred;
+        }
+    }
+
+    /** A body's {@link RequestBody#supportedContentTypes()} and the content type it was sent as. */
+    private static final class Observed {
+        private final List<String> supported;
+        private final String sent;
+
+        Observed(List<String> supported, String sent) {
+            this.supported = supported;
+            this.sent = sent;
         }
     }
 }
