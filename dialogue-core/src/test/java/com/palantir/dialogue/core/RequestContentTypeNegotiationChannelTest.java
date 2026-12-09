@@ -32,7 +32,6 @@ import com.palantir.dialogue.Response;
 import com.palantir.dialogue.ResponseAttachments;
 import com.palantir.dialogue.TestEndpoint;
 import com.palantir.dialogue.TestResponse;
-import com.palantir.dialogue.UnencodableRequestBodyException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -53,70 +52,53 @@ class RequestContentTypeNegotiationChannelTest {
     private static final String CBOR = "application/cbor";
     private static final ImmutableList<String> SUPPORTED = ImmutableList.of(SMILE, JSON, CBOR);
 
-    private final Set<String> unencodable = ConcurrentHashMap.newKeySet();
+    private final Set<String> unavailable = ConcurrentHashMap.newKeySet();
     private final RecordingChannel delegate = new RecordingChannel();
     private final ChannelState hostState = new ChannelState();
     private final Channel channel = RequestContentTypeNegotiationChannel.create(delegate, hostState);
-    private final List<NegotiableBody> bodies = new ArrayList<>();
 
     @Test
-    void sendsDefaultUntilServerAdvertises() {
+    void sendsBodiesAsTheyAreUntilServerAdvertisesSmile() {
+        delegate.respond(new TestResponse());
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON + ", " + SMILE));
         delegate.respond(new TestResponse());
         delegate.respond(new TestResponse());
-        execute(request());
-        execute(request());
-        assertThat(delegate.sentContentTypes).containsExactly(JSON, JSON);
+        for (int i = 0; i < 4; i++) {
+            execute(request());
+        }
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, JSON, SMILE, SMILE);
     }
 
     @Test
-    void switchesToPreferredAdvertisedContentType() {
-        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, "application/json, " + SMILE + ", " + CBOR));
+    void ignoresAdvertisementsWithoutSmile() {
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, "*/*, application/*"));
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON + ", " + CBOR));
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON + ", " + SMILE + ";q=0"));
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, "Application/X-Jackson-Smile ;q=0.5"));
         delegate.respond(new TestResponse());
-        delegate.respond(new TestResponse());
-        execute(request());
-        execute(request());
-        execute(request());
-        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE, SMILE);
+        for (int i = 0; i < 5; i++) {
+            execute(request());
+        }
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, JSON, JSON, JSON, SMILE);
     }
 
     @Test
-    void staysOnDefaultWhenServerOnlyAcceptsDefault() {
-        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON));
-        delegate.respond(new TestResponse());
-        execute(request());
-        execute(request());
-        assertThat(delegate.sentContentTypes).containsExactly(JSON, JSON);
-    }
-
-    @Test
-    void ignoresParametersAndWildcards() {
-        delegate.respond(new TestResponse()
-                .withHeader(HttpHeaders.ACCEPT, "*/*, application/*, Application/X-Jackson-Smile;q=0.5"));
-        delegate.respond(new TestResponse());
-        execute(request());
-        execute(request());
-        // Smile is the only concrete match, and JSON is not advertised
-        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE);
-    }
-
-    @Test
-    void fallsBackOnUnsupportedMediaTypeUntilServerAdvertisesAgain() {
+    void sendsBodiesAsTheyAreForTheLifeOfTheClientOnceServerRejectsSmile() {
         delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
         TestResponse rejected = unsupportedMediaType();
         delegate.respond(rejected);
-        TestResponse retried = new TestResponse();
-        delegate.respond(retried);
-        delegate.respond(new TestResponse());
+        TestResponse resent = new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE);
+        delegate.respond(resent);
         delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
         delegate.respond(new TestResponse());
 
         execute(request());
-        assertThat(execute(request())).isSameAs(retried);
+        assertThat(execute(request())).isSameAs(resent);
         assertThat(rejected.isClosed()).isTrue();
+        // Later advertisements may come from other servers behind the same address
         execute(request());
         execute(request());
-        execute(request());
-        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE, JSON, JSON, JSON, SMILE);
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE, JSON, JSON, JSON);
     }
 
     @Test
@@ -132,41 +114,10 @@ class RequestContentTypeNegotiationChannelTest {
     }
 
     @Test
-    void doesNotNegotiateFormatsTheSpecificationDoesNotDefine() {
-        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, CBOR + ", " + JSON));
-        delegate.respond(new TestResponse());
-
-        execute(request(ImmutableList.of(CBOR, JSON)));
-        execute(request(ImmutableList.of(CBOR, JSON)));
-        assertThat(delegate.sentContentTypes).containsExactly(JSON, JSON);
-    }
-
-    @Test
-    void resendsOriginalWhenNegotiatedBodyCannotBeEncoded() {
-        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
-        delegate.fail(() -> {
-            unencodable.add(SMILE);
-            return new UnencodableRequestBodyException(SMILE, null);
-        });
-        TestResponse resent = new TestResponse();
-        delegate.respond(resent);
-        delegate.respond(new TestResponse());
-
-        execute(request());
-        assertThat(execute(request())).isSameAs(resent);
-        execute(request());
-        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE, JSON, JSON);
-    }
-
-    @Test
-    void propagatesOtherFailuresOfNegotiatedBody() {
+    void propagatesFailuresOfSmileAttempts() {
         delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
         IOException failure = new IOException("Connection reset");
-        delegate.fail(() -> {
-            // Another request of the same type failing to encode must not make this one look resendable
-            unencodable.add(SMILE);
-            return failure;
-        });
+        delegate.fail(failure);
 
         execute(request());
         assertThatThrownBy(() -> execute(request())).hasRootCause(failure);
@@ -174,59 +125,21 @@ class RequestContentTypeNegotiationChannelTest {
     }
 
     @Test
-    void doesNotResendWhenOriginalFailsAfterUnsupportedMediaType() {
-        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
-        delegate.respond(unsupportedMediaType());
-        IOException failure = new IOException("Connection reset");
-        delegate.fail(() -> {
-            unencodable.add(SMILE);
-            return failure;
-        });
-
-        execute(request());
-        assertThatThrownBy(() -> execute(request())).hasRootCause(failure);
-        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE, JSON);
-    }
-
-    @Test
-    void ignoresAdvertisementsWithNothingToNegotiate() {
-        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, "*/*"));
-        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON));
-        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON + ", " + SMILE + ";q=0"));
-        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON + ", " + SMILE));
-        delegate.respond(new TestResponse());
-        for (int i = 0; i < 5; i++) {
-            execute(request());
-        }
-        assertThat(delegate.sentContentTypes).containsExactly(JSON, JSON, JSON, JSON, SMILE);
-    }
-
-    @Test
-    void doesNotNegotiateWithExplicitContentLengthHeader() {
+    void sendsBodyAsItIsWhenItCannotBeWrittenAsSmile() {
         delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
         delegate.respond(new TestResponse());
         execute(request());
-        execute(Request.builder()
-                .from(request())
-                .putHeaderParams(HttpHeaders.CONTENT_LENGTH, "2")
-                .build());
+        unavailable.add(SMILE);
+        execute(request());
         assertThat(delegate.sentContentTypes).containsExactly(JSON, JSON);
     }
 
     @Test
-    void canBeDisabled() {
-        assertThat(RequestContentTypeNegotiationChannel.create(delegate, new ChannelState(), true))
-                .isSameAs(delegate);
-        assertThat(RequestContentTypeNegotiationChannel.create(delegate, new ChannelState(), false))
-                .isNotSameAs(delegate);
-    }
-
-    @Test
-    void ignoresAdvertisementsWhenNoNegotiableTypeIsPreferredOverTheBody() {
+    void ignoresBodiesThatDoNotPreferSmile() {
         // For example a type that can no longer be written as SMILE, or a client that prefers JSON
         for (List<String> supported : List.of(ImmutableList.of(JSON, CBOR), ImmutableList.of(JSON, SMILE))) {
             HeaderCountingResponse advertising =
-                    new HeaderCountingResponse(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON + ", " + SMILE));
+                    new HeaderCountingResponse(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
             delegate.respond(advertising);
             delegate.respond(new TestResponse());
             execute(request(supported));
@@ -237,43 +150,29 @@ class RequestContentTypeNegotiationChannelTest {
     }
 
     @Test
-    void observesTheMostRecentBodySent() {
-        List<String> smileDefault = ImmutableList.of(JSON, SMILE);
-        delegate.respond(new TestResponse());
-        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON));
-        delegate.respond(new TestResponse());
-
-        execute(request());
-        // Advertising only JSON is useful to a body sent as SMILE that prefers JSON
-        execute(Request.builder()
-                .body(new NegotiableBody(SMILE, true, smileDefault))
-                .build());
-        execute(Request.builder()
-                .body(new NegotiableBody(SMILE, true, smileDefault))
-                .build());
-        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE, JSON);
-    }
-
-    @Test
-    void closesNegotiatedBodyWhenDelegateThrows() {
+    void doesNotNegotiateWithExplicitBodyHeaders() {
         delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
-        IllegalStateException failure = new IllegalStateException("Channel failed");
-        delegate.throwing(failure);
-
+        delegate.respond(new TestResponse());
+        delegate.respond(new TestResponse());
         execute(request());
-        assertThatThrownBy(() -> execute(request())).isSameAs(failure);
-        assertThat(bodies).hasSize(3);
-        assertThat(bodies.get(1).closed).as("original").isFalse();
-        assertThat(bodies.get(2).closed).as("negotiated").isTrue();
+        for (String header : List.of(HttpHeaders.CONTENT_TYPE, HttpHeaders.CONTENT_LENGTH)) {
+            execute(Request.builder()
+                    .from(request())
+                    .putHeaderParams(header, "2")
+                    .build());
+        }
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, JSON, JSON);
     }
 
     @Test
-    void readsEveryAcceptFieldLine() {
-        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON).withHeader(HttpHeaders.ACCEPT, SMILE));
+    void doesNotNegotiateNonRepeatableBodies() {
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
         delegate.respond(new TestResponse());
         execute(request());
-        execute(request());
-        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE);
+        execute(Request.builder()
+                .body(new NegotiableBody(JSON, false, SUPPORTED))
+                .build());
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, JSON);
     }
 
     @Test
@@ -304,50 +203,26 @@ class RequestContentTypeNegotiationChannelTest {
     }
 
     @Test
-    void closesNegotiatedBodyOnceItsAttemptCompletes() {
-        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
-        delegate.respond(new TestResponse());
-        execute(request());
-        execute(request());
-        assertThat(bodies).hasSize(3);
-        assertThat(bodies.get(1).closed).as("original").isFalse();
-        assertThat(bodies.get(2).closed).as("negotiated").isTrue();
+    void canBeDisabled() {
+        assertThat(RequestContentTypeNegotiationChannel.create(delegate, new ChannelState(), true))
+                .isSameAs(delegate);
+        assertThat(RequestContentTypeNegotiationChannel.create(delegate, new ChannelState(), false))
+                .isNotSameAs(delegate);
     }
 
     @Test
-    void doesNotNegotiateWithExplicitContentTypeHeader() {
-        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
-        delegate.respond(new TestResponse());
-        execute(request());
-        execute(Request.builder()
-                .from(request())
-                .putHeaderParams(HttpHeaders.CONTENT_TYPE, JSON)
-                .build());
-        assertThat(delegate.sentContentTypes).containsExactly(JSON, JSON);
-    }
-
-    @Test
-    void doesNotNegotiateNonRepeatableBodies() {
-        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
-        delegate.respond(new TestResponse());
-        execute(request());
-        execute(Request.builder().body(new NegotiableBody(JSON, false)).build());
-        assertThat(delegate.sentContentTypes).containsExactly(JSON, JSON);
-    }
-
-    @Test
-    void parseAccept() {
-        assertThat(RequestContentTypeNegotiationChannel.parseAccept(ImmutableList.of(
-                        "application/json, application/x-jackson-smile ;q=1, ,text/*, */*, application/cbor; Q=0.000")))
-                .containsExactly(JSON, SMILE);
-        assertThat(RequestContentTypeNegotiationChannel.parseAccept(ImmutableList.of("application/cbor;q=0.001")))
-                .isEmpty();
-        assertThat(RequestContentTypeNegotiationChannel.parseAccept(ImmutableList.of(SMILE + ";q=0.0000, " + JSON)))
-                .containsExactly(JSON);
-        assertThat(RequestContentTypeNegotiationChannel.parseAccept(ImmutableList.of("Application/X-Jackson-Smile")))
-                .containsExactly(SMILE);
-        assertThat(RequestContentTypeNegotiationChannel.parseAccept(ImmutableList.of(JSON, SMILE)))
-                .containsExactly(JSON, SMILE);
+    void advertisesSmile() {
+        assertThat(RequestContentTypeNegotiationChannel.advertisesSmile(JSON + ", " + SMILE))
+                .isTrue();
+        assertThat(RequestContentTypeNegotiationChannel.advertisesSmile(" , Application/X-Jackson-Smile ;q=1"))
+                .isTrue();
+        assertThat(RequestContentTypeNegotiationChannel.advertisesSmile(SMILE + ";q=0.001"))
+                .isTrue();
+        assertThat(RequestContentTypeNegotiationChannel.advertisesSmile(SMILE + "; Q=0.0000"))
+                .isFalse();
+        assertThat(RequestContentTypeNegotiationChannel.advertisesSmile("*/*, application/*, " + JSON))
+                .isFalse();
+        assertThat(RequestContentTypeNegotiationChannel.advertisesSmile("")).isFalse();
     }
 
     private Response execute(Request request) {
@@ -371,17 +246,10 @@ class RequestContentTypeNegotiationChannelTest {
         private final boolean repeatable;
         private final List<String> supported;
 
-        private boolean closed;
-
-        NegotiableBody(String contentType, boolean repeatable) {
-            this(contentType, repeatable, SUPPORTED);
-        }
-
         NegotiableBody(String contentType, boolean repeatable, List<String> supported) {
             this.contentType = contentType;
             this.repeatable = repeatable;
             this.supported = supported;
-            bodies.add(this);
         }
 
         @Override
@@ -404,15 +272,13 @@ class RequestContentTypeNegotiationChannelTest {
 
         @Override
         public Optional<RequestBody> withContentType(String value) {
-            return supported.contains(value) && !unencodable.contains(value)
+            return supported.contains(value) && !unavailable.contains(value)
                     ? Optional.of(new NegotiableBody(value, repeatable, supported))
                     : Optional.empty();
         }
 
         @Override
-        public void close() {
-            closed = true;
-        }
+        public void close() {}
     }
 
     private static final class RecordingChannel implements Channel {
@@ -423,14 +289,8 @@ class RequestContentTypeNegotiationChannelTest {
             responses.add(() -> Futures.immediateFuture(response));
         }
 
-        void fail(Supplier<Throwable> failure) {
-            responses.add(() -> Futures.immediateFailedFuture(failure.get()));
-        }
-
-        void throwing(RuntimeException failure) {
-            responses.add(() -> {
-                throw failure;
-            });
+        void fail(Throwable failure) {
+            responses.add(() -> Futures.immediateFailedFuture(failure));
         }
 
         @Override

@@ -16,12 +16,11 @@
 
 package com.palantir.conjure.java.dialogue.serde;
 
-import com.fasterxml.jackson.core.JsonGenerationException;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.CaffeineSpec;
 import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.google.common.base.Suppliers;
-import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
@@ -35,7 +34,6 @@ import com.palantir.dialogue.RequestBody;
 import com.palantir.dialogue.Response;
 import com.palantir.dialogue.Serializer;
 import com.palantir.dialogue.TypeMarker;
-import com.palantir.dialogue.UnencodableRequestBodyException;
 import com.palantir.logsafe.Preconditions;
 import com.palantir.logsafe.SafeArg;
 import com.palantir.logsafe.UnsafeArg;
@@ -295,18 +293,12 @@ final class ConjureBodySerDe implements BodySerDe {
             }
             try {
                 encoding.serializer().serialize(value, output);
-            } catch (IOException | RuntimeException e) {
-                if (isUnsupportedByEncoding(e)) {
-                    // SMILE and CBOR cannot write raw values, which a type may hold in any of its values. Stop
-                    // offering this encoding for the type so the caller resends in the default one.
-                    registry.markUnencodable(encoding);
-                } else if (!isRejectedByGenerator(e)) {
-                    throw e;
-                }
-                // Generators reject some values the default encoding writes, for example SMILE rejects strings
-                // with unpaired surrogates, so only this value is resent in the default encoding. Either way the
-                // SMILE generator has written its header and no complete value, which the server cannot parse.
-                throw new UnencodableRequestBodyException(contentType(), e);
+            } catch (JsonProcessingException e) {
+                // Some values only the default encoding can write, for example SMILE cannot write raw values or
+                // strings with unpaired surrogates. Stop offering this encoding for the type, so a retry of this
+                // failed attempt is sent in the default encoding.
+                registry.markUnencodable(encoding);
+                throw e;
             }
         }
 
@@ -343,33 +335,6 @@ final class ConjureBodySerDe implements BodySerDe {
         public String toString() {
             return "EncodedRequestBody{contentType=" + contentType() + '}';
         }
-    }
-
-    /**
-     * Returns true if the failure comes from the encoding being unable to write the value, which Jackson binary
-     * generators signal with {@link UnsupportedOperationException}, often wrapped. Bugs and stream failures fail
-     * every encoding alike, so they are not the encoding's fault.
-     */
-    private static boolean isUnsupportedByEncoding(Throwable throwable) {
-        for (Throwable cause : Throwables.getCausalChain(throwable)) {
-            if (cause instanceof UnsupportedOperationException) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Returns true if a generator rejected the value it was asked to write. Unlike stream failures, the same value may
-     * still be written by another encoding.
-     */
-    private static boolean isRejectedByGenerator(Throwable throwable) {
-        for (Throwable cause : Throwables.getCausalChain(throwable)) {
-            if (cause instanceof JsonGenerationException) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static final class EncodingSerializerContainer<T> {

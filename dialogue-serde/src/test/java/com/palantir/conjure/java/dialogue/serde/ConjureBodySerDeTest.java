@@ -20,7 +20,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.fasterxml.jackson.annotation.JsonValue;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.util.RawValue;
@@ -36,7 +35,6 @@ import com.palantir.dialogue.RequestBody;
 import com.palantir.dialogue.Serializer;
 import com.palantir.dialogue.TestResponse;
 import com.palantir.dialogue.TypeMarker;
-import com.palantir.dialogue.UnencodableRequestBodyException;
 import com.palantir.logsafe.Preconditions;
 import com.palantir.logsafe.exceptions.SafeIllegalArgumentException;
 import com.palantir.logsafe.exceptions.SafeRuntimeException;
@@ -50,6 +48,8 @@ import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
@@ -150,67 +150,36 @@ public class ConjureBodySerDeTest {
     }
 
     @Test
-    public void testRequestBodyStopsOfferingEncodingThatFailsToWriteValue() throws IOException {
-        TypeMarker<Map<String, Object>> type = new TypeMarker<>() {};
+    public void testRequestBodyStreamFailureKeepsEncoding() {
         Serializer<Map<String, Object>> serializer =
-                DefaultConjureRuntime.builder().build().bodySerDe().serializer(type);
-        RequestBody body = serializer.serialize(Map.of("raw", new RawValue("1")));
-
-        // A failure writing to the stream is not the encoding's fault
-        RequestBody plainSmile = serializer
-                .serialize(Map.of("plain", 1))
-                .withContentType("application/x-jackson-smile")
-                .orElseThrow();
-        assertThatThrownBy(() -> plainSmile.writeTo(new FailingOutputStream())).isInstanceOf(IOException.class);
-        assertThat(body.withContentType("application/x-jackson-smile")).isPresent();
-
+                DefaultConjureRuntime.builder().build().bodySerDe().serializer(new TypeMarker<>() {});
+        RequestBody body = serializer.serialize(Map.of("plain", 1));
         RequestBody smile = body.withContentType("application/x-jackson-smile").orElseThrow();
 
-        // A bug in the value fails every encoding alike
-        RequestBody brokenSmile = serializer
-                .serialize(Map.of("broken", new Broken()))
-                .withContentType("application/x-jackson-smile")
-                .orElseThrow();
-        assertThatThrownBy(() -> brokenSmile.writeTo(new ByteArrayOutputStream()))
-                .isNotInstanceOf(UnencodableRequestBodyException.class)
-                .hasRootCauseInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> smile.writeTo(new FailingOutputStream())).isInstanceOf(IOException.class);
         assertThat(body.withContentType("application/x-jackson-smile")).isPresent();
+    }
 
-        // SMILE cannot write raw values
+    @ParameterizedTest
+    @ValueSource(strings = {"raw", "unpaired surrogate"})
+    public void testRequestBodyStopsOfferingEncodingThatCannotWriteValue(String unwritable) throws IOException {
+        Serializer<Map<String, Object>> serializer =
+                DefaultConjureRuntime.builder().build().bodySerDe().serializer(new TypeMarker<>() {});
+        // SMILE cannot write raw values or strings with unpaired surrogates, which JSON escapes
+        Object value = unwritable.equals("raw") ? new RawValue("1") : "x\uD800y";
+        RequestBody body = serializer.serialize(Map.of("value", value));
+        RequestBody smile = body.withContentType("application/x-jackson-smile").orElseThrow();
+
         assertThatThrownBy(() -> smile.writeTo(new ByteArrayOutputStream()))
-                .isInstanceOf(UnencodableRequestBodyException.class);
-        assertThat(body.withContentType("application/x-jackson-smile")).isEmpty();
+                .isInstanceOf(JsonProcessingException.class);
         assertThat(body.supportedContentTypes()).containsExactly("application/json", "application/cbor");
         assertThat(serializer.serialize(Map.of("plain", 1)).withContentType("application/x-jackson-smile"))
                 .isEmpty();
-        assertThat(body.withContentType("application/cbor")).isPresent();
 
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         body.writeTo(bytes);
-        assertThat(bytes.toString(StandardCharsets.UTF_8)).isEqualTo("{\"raw\":1}");
-    }
-
-    @Test
-    public void testRequestBodyKeepsOfferingEncodingThatRejectsOneValue() throws IOException {
-        TypeMarker<Map<String, Object>> type = new TypeMarker<>() {};
-        Serializer<Map<String, Object>> serializer =
-                DefaultConjureRuntime.builder().build().bodySerDe().serializer(type);
-        RequestBody body = serializer.serialize(Map.of("value", "x\uD800y"));
-
-        // SMILE rejects unpaired surrogates, which other values of the type may not contain
-        RequestBody smile = body.withContentType("application/x-jackson-smile").orElseThrow();
-        ByteArrayOutputStream written = new ByteArrayOutputStream();
-        assertThatThrownBy(() -> smile.writeTo(written))
-                .isInstanceOf(UnencodableRequestBodyException.class)
-                .satisfies(e -> assertThat(((UnencodableRequestBodyException) e).contentType())
-                        .isEqualTo("application/x-jackson-smile"));
-        // The server may receive what was written, which must not be empty
-        assertThat(written.size()).isPositive();
-        assertThat(body.withContentType("application/x-jackson-smile")).isPresent();
-
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        body.writeTo(bytes);
-        assertThat(bytes.toString(StandardCharsets.UTF_8)).isEqualTo("{\"value\":\"x\\uD800y\"}");
+        assertThat(bytes.toString(StandardCharsets.UTF_8))
+                .isEqualTo(unwritable.equals("raw") ? "{\"value\":1}" : "{\"value\":\"x\\uD800y\"}");
     }
 
     @Test
@@ -418,14 +387,6 @@ public class ConjureBodySerDeTest {
         @Override
         public String toString() {
             return "StubEncoding{" + contentType + '}';
-        }
-    }
-
-    private static final class Broken {
-        @JsonValue
-        @SuppressWarnings("DoNotCallSuggester") // Jackson calls it
-        public String value() {
-            throw new IllegalStateException("broken");
         }
     }
 

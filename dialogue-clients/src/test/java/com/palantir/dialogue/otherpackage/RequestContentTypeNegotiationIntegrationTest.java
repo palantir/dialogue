@@ -101,37 +101,41 @@ class RequestContentTypeNegotiationIntegrationTest {
     void falls_back_to_json_when_server_rejects_smile() {
         SampleServiceBlocking client = client(JSON::equals);
 
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             assertThat(call(client, i)).isEqualTo(SampleObject.of(i));
         }
-        // The rejected SMILE request is transparently resent as JSON, and the next request is JSON because only a
-        // later response advertises SMILE again
-        assertThat(requestContentTypes).containsExactly(JSON, SMILE, JSON, JSON);
+        // The rejected SMILE request is transparently resent as JSON, and every later request is JSON even though
+        // the server keeps advertising SMILE
+        assertThat(requestContentTypes).containsExactly(JSON, SMILE, JSON, JSON, JSON);
         assertThat(requestBodies)
-                .containsExactly(tree(SampleObject.of(0)), tree(SampleObject.of(1)), tree(SampleObject.of(2)));
+                .containsExactly(
+                        tree(SampleObject.of(0)),
+                        tree(SampleObject.of(1)),
+                        tree(SampleObject.of(2)),
+                        tree(SampleObject.of(3)));
     }
 
     @Test
-    void resends_as_json_when_smile_cannot_encode_body() {
+    void retries_as_json_when_smile_cannot_encode_body() {
         EndpointChannel endpoint = endpoint(startServer(_contentType -> true), TestEndpoint.POST);
         Serializer<Map<String, Object>> serializer =
                 DefaultConjureRuntime.builder().build().bodySerDe().serializer(new TypeMarker<>() {});
 
         send(endpoint, serializer.serialize(Map.of("value", 1)));
-        // SMILE cannot write raw values, so the request is resent as JSON
+        // SMILE cannot write raw values, so the attempt fails and its retry is sent as JSON
         send(endpoint, serializer.serialize(Map.of("raw", new RawValue("2"))));
         send(endpoint, serializer.serialize(Map.of("value", 3)));
 
         // The SMILE attempt failed to encode, so the type no longer offers SMILE
         assertThat(serializer.serialize(Map.of()).supportedContentTypes()).doesNotContain(SMILE);
-        // Only requests the server parsed are recorded, a truncated SMILE attempt may or may not reach it
+        // Only requests the server parsed are recorded, never the failed SMILE attempt
         assertThat(requestContentTypes).containsExactly(JSON, JSON, JSON);
         assertThat(requestBodies)
                 .containsExactly(tree(Map.of("value", 1)), tree(Map.of("raw", 2)), tree(Map.of("value", 3)));
     }
 
     @Test
-    void resends_value_smile_rejects_as_json_and_keeps_smile_for_the_type() {
+    void retries_as_json_when_smile_rejects_a_string() {
         EndpointChannel endpoint = endpoint(startServer(_contentType -> true), TestEndpoint.POST);
         Serializer<Map<String, Object>> serializer =
                 DefaultConjureRuntime.builder().build().bodySerDe().serializer(new TypeMarker<>() {});
@@ -142,14 +146,14 @@ class RequestContentTypeNegotiationIntegrationTest {
         send(endpoint, serializer.serialize(Map.of("value", unpaired)));
         send(endpoint, serializer.serialize(Map.of("value", 3)));
 
-        assertThat(serializer.serialize(Map.of()).supportedContentTypes()).contains(SMILE);
-        assertThat(requestContentTypes).containsExactly(JSON, JSON, SMILE);
+        assertThat(serializer.serialize(Map.of()).supportedContentTypes()).doesNotContain(SMILE);
+        assertThat(requestContentTypes).containsExactly(JSON, JSON, JSON);
         assertThat(requestBodies)
                 .containsExactly(tree(Map.of("value", 1)), tree(Map.of("value", unpaired)), tree(Map.of("value", 3)));
     }
 
     @Test
-    void resends_optional_body_as_json_when_smile_cannot_encode_it() {
+    void retries_optional_body_as_json_when_smile_cannot_encode_it() {
         EndpointChannel endpoint = endpoint(startServer(_contentType -> true), TestEndpoint.POST);
         Serializer<Optional<Map<String, Object>>> serializer =
                 DefaultConjureRuntime.builder().build().bodySerDe().serializer(new TypeMarker<>() {});
@@ -176,7 +180,7 @@ class RequestContentTypeNegotiationIntegrationTest {
     }
 
     @Test
-    void compressed_bodies_resend_as_json_when_smile_cannot_encode_them() {
+    void compressed_bodies_retry_as_json_when_smile_cannot_encode_them() {
         EndpointChannel endpoint = endpoint(startServer(_contentType -> true), CompressedEndpoint.POST);
         Serializer<Map<String, Object>> serializer =
                 DefaultConjureRuntime.builder().build().bodySerDe().serializer(new TypeMarker<>() {});
