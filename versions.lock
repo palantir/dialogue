@@ -48,7 +48,7 @@ com.palantir.conjure.java.runtime:client-config:8.53.0 (1 constraints: 42056c3b)
 
 com.palantir.conjure.java.runtime:conjure-java-jackson-optimizations:8.53.0 (1 constraints: 861ccda4)
 
-com.palantir.conjure.java.runtime:conjure-java-jackson-serialization:8.53.0 (2 constraints: 6916b30f)
+com.palantir.conjure.java.runtime:conjure-java-jackson-serialization:8.53.0 (2 constraints: 6416a50f)
 
 com.palantir.conjure.java.runtime:keystores:8.53.0 (2 constraints: 6319f8dd)
 
@@ -62,23 +62,23 @@ com.palantir.refreshable:refreshable:2.21.0 (2 constraints: 4c1916db)
 
 com.palantir.ri:resource-identifier:2.27.0 (2 constraints: 5f15feda)
 
-com.palantir.safe-logging:logger:3.22.0 (13 constraints: bfd28f20)
+com.palantir.safe-logging:logger:3.22.0 (13 constraints: c0d24421)
 
 com.palantir.safe-logging:logger-slf4j:3.22.0 (1 constraints: 320e9150)
 
 com.palantir.safe-logging:logger-spi:3.22.0 (2 constraints: 731e78b0)
 
-com.palantir.safe-logging:preconditions:3.22.0 (20 constraints: 04459a2b)
+com.palantir.safe-logging:preconditions:3.22.0 (20 constraints: 05457e2c)
 
-com.palantir.safe-logging:safe-logging:3.22.0 (19 constraints: 6036662d)
+com.palantir.safe-logging:safe-logging:3.22.0 (19 constraints: 6136202e)
 
 com.palantir.safethreadlocalrandom:safe-thread-local-random:0.17.0 (1 constraints: 3a05383b)
 
 com.palantir.tokens:auth-tokens:4.15.0 (3 constraints: 2028478d)
 
-com.palantir.tracing:tracing:6.43.0 (3 constraints: b42401fd)
+com.palantir.tracing:tracing:6.44.0 (3 constraints: b62462fd)
 
-com.palantir.tracing:tracing-api:6.43.0 (2 constraints: 1312cb18)
+com.palantir.tracing:tracing-api:6.44.0 (2 constraints: 1512f718)
 
 com.palantir.tritium:tritium-api:0.145.0 (2 constraints: 951f87f4)
 
@@ -142,7 +142,7 @@ com.palantir.conjure.java.api:test-utils:2.85.0 (1 constraints: 41055a3b)
 
 com.palantir.safe-logging:preconditions-assertj:3.22.0 (1 constraints: 39053f3b)
 
-com.palantir.tracing:tracing-test-utils:6.43.0 (1 constraints: 3f055c3b)
+com.palantir.tracing:tracing-test-utils:6.44.0 (1 constraints: 40055f3b)
 
 com.spotify.dataenum:dataenum:1.4.1 (1 constraints: e9105ac1)
 
