@@ -261,6 +261,10 @@ class RequestContentTypeNegotiationIntegrationTest {
                 ? new GZIPInputStream(exchange.getInputStream())
                 : exchange.getInputStream();
         JsonNode body = mapper.readTree(input);
+        if (body == null || body.isMissingNode()) {
+            // conjure servers reject a body with no value, so an empty or header-only SMILE body must not pass
+            throw new IOException("Request body has no value");
+        }
         requestContentTypes.add(contentType);
         requestBodies.add(body);
         exchange.getResponseHeaders().put(Headers.CONTENT_TYPE, JSON);
