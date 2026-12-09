@@ -108,7 +108,8 @@ final class ReloadingClientFactory implements DialogueClients.ReloadingFactory {
                                 dnsResult.resolvedHosts(),
                                 params.taggedMetrics())))
                 .factory(args -> ApacheHttpClientChannels.createSingleUri(args, apacheClient))
-                .deadlineEnforcement(params.deadlineEnforcement());
+                .deadlineEnforcement(params.deadlineEnforcement())
+                .retryCustomQosOnOtherHosts(params.retryCustomQosOnOtherHosts());
         params.concurrencyLimiterExponentialRamp().ifPresent(builder::concurrencyLimiterExponentialRamp);
         return builder.build();
     }
@@ -170,6 +171,11 @@ final class ReloadingClientFactory implements DialogueClients.ReloadingFactory {
         Optional<Boolean> deadlineEnforcement();
 
         OptionalInt concurrencyLimiterExponentialRamp();
+
+        @Value.Default
+        default boolean retryCustomQosOnOtherHosts() {
+            return false;
+        }
     }
 
     @Override
@@ -469,6 +475,11 @@ final class ReloadingClientFactory implements DialogueClients.ReloadingFactory {
         // only log the failure and leave the client on its previous channel.
         ExponentialRampConcurrencyLimiter.checkInitialLimit(initialLimit);
         return new ReloadingClientFactory(params.withConcurrencyLimiterExponentialRamp(initialLimit), cache);
+    }
+
+    @Override
+    public ReloadingFactory withRetryCustomQosOnOtherHosts(boolean enabled) {
+        return new ReloadingClientFactory(params.withRetryCustomQosOnOtherHosts(enabled), cache);
     }
 
     @Override

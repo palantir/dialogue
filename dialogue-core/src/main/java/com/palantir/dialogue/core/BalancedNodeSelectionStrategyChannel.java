@@ -33,9 +33,13 @@ import com.palantir.logsafe.UnsafeArg;
 import com.palantir.logsafe.logger.SafeLogger;
 import com.palantir.logsafe.logger.SafeLoggerFactory;
 import com.palantir.tritium.metrics.registry.TaggedMetricRegistry;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Optional;
 import java.util.Random;
+import java.util.function.Function;
 import java.util.stream.IntStream;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Chooses nodes to achieve the best possible client-side load balancing, by computing a 'score' for each channel and
@@ -54,6 +58,8 @@ final class BalancedNodeSelectionStrategyChannel implements LimitedChannel {
     // When a channel has UNHEALTHY_SCORE_MULTIPLIER times the score of a channel with INFLIGHT_COMPARISON_THRESHOLD
     // active requests, it's considered unhealthy and may not be attempted.
     private static final int UNHEALTHY_SCORE_MULTIPLIER = 2;
+    // How much one recent failure adds to a host's score.
+    private static final int RECENT_FAILURE_SCORE = (int) BalancedScoreTracker.FAILURE_WEIGHT;
 
     private final BalancedScoreTracker tracker;
     private final ImmutableList<BalancedChannel> channels;
@@ -63,12 +69,13 @@ final class BalancedNodeSelectionStrategyChannel implements LimitedChannel {
             Random random,
             Ticker ticker,
             TaggedMetricRegistry taggedMetrics,
-            String channelName) {
+            String channelName,
+            boolean retryCustomQosOnOtherHosts) {
         Preconditions.checkState(channels.size() >= 2, "At least two channels required");
         this.tracker = new BalancedScoreTracker(channels.size(), random, ticker, taggedMetrics, channelName);
         this.channels = IntStream.range(0, channels.size())
                 .mapToObj(index -> new BalancedChannel(
-                        channels.get(index), tracker.channelStats().get(index)))
+                        channels.get(index), tracker.channelStats().get(index), retryCustomQosOnOtherHosts))
                 .collect(ImmutableList.toImmutableList());
         log.debug("Initialized", SafeArg.of("count", channels.size()), UnsafeArg.of("channels", channels));
     }
@@ -77,6 +84,10 @@ final class BalancedNodeSelectionStrategyChannel implements LimitedChannel {
     public Optional<ListenableFuture<Response>> maybeExecute(
             Endpoint endpoint, Request request, LimitEnforcement limitEnforcement) {
         ScoreSnapshot[] snapshotsByScore = tracker.getSnapshotsInOrderOfIncreasingScore();
+        AvoidedHosts avoidedHosts = AvoidedHosts.get(request);
+        if (avoidedHosts != null) {
+            rankAvoidedHostsLater(snapshotsByScore, avoidedHosts);
+        }
 
         int giveUpThreshold = Integer.MAX_VALUE;
         for (ScoreSnapshot snapshot : snapshotsByScore) {
@@ -92,17 +103,20 @@ final class BalancedNodeSelectionStrategyChannel implements LimitedChannel {
              *
              * Note that this functionality is not safe if the preferred channel had zero inflight requests (as this
              * could result in infinite queuing).
+             *
+             * We skip rather than stop, because on a retry, hosts the call is avoiding are sorted later and may have
+             * lower scores than this one. When nothing was re-sorted, every later channel scores at least as
+             * high, so they are all skipped and the request is queued as before.
              */
             if (snapshot.getScore() > giveUpThreshold) {
                 if (log.isDebugEnabled()) {
                     log.debug(
-                            "Giving up and queueing because channel score ({}) for channel {} is not worth sending a "
-                                    + "request to ({})",
-                            SafeArg.of("score", snapshot.getScore()),
+                            "Skipping channel {} because its score ({}) is not worth sending a request to ({})",
                             SafeArg.of("hostIndex", snapshot.getDelegate().channelIndex()),
+                            SafeArg.of("score", snapshot.getScore()),
                             SafeArg.of("giveUpScore", giveUpThreshold));
                 }
-                return Optional.empty();
+                continue;
             }
             if (snapshot.getInflight() > INFLIGHT_COMPARISON_THRESHOLD) {
                 int newThreshold = IntMath.saturatedMultiply(snapshot.getScore(), UNHEALTHY_SCORE_MULTIPLIER);
@@ -127,13 +141,51 @@ final class BalancedNodeSelectionStrategyChannel implements LimitedChannel {
         return Optional.empty();
     }
 
+    /**
+     * Reorders hosts for a retry of a call that some hosts rejected with a custom QoS response. An avoided host will
+     * most likely reject the call again, so it goes after every other host with no recent failures, however busy
+     * that host is. A busy host can still refuse the request through its concurrency limiter. A host with recent
+     * failures may be down, so an avoided host is compared with it as if the avoided host had one more recent
+     * failure. The other hosts keep their order, and host scores and concurrency limits, and so the routing of every
+     * other request, are unchanged.
+     */
+    private static void rankAvoidedHostsLater(ScoreSnapshot[] snapshotsByScore, AvoidedHosts avoidedHosts) {
+        boolean anyAvoided = false;
+        int highestHealthyScore = Integer.MIN_VALUE;
+        for (ScoreSnapshot snapshot : snapshotsByScore) {
+            if (avoidedHosts.contains(snapshot.getDelegate())) {
+                anyAvoided = true;
+            } else if (snapshot.getScore() - snapshot.getInflight() < RECENT_FAILURE_SCORE) {
+                // A score is the number of requests in flight plus the weight of recent failures.
+                highestHealthyScore = Math.max(highestHealthyScore, snapshot.getScore());
+            }
+        }
+        if (anyAvoided) {
+            int lowestAvoidedRank = IntMath.saturatedAdd(highestHealthyScore, 1);
+            // The sort is stable, so hosts with equal ranks keep their order.
+            Arrays.sort(
+                    snapshotsByScore,
+                    Comparator.comparingInt(snapshot -> rankForRetry(snapshot, avoidedHosts, lowestAvoidedRank)));
+        }
+    }
+
+    private static int rankForRetry(ScoreSnapshot snapshot, AvoidedHosts avoidedHosts, int lowestAvoidedRank) {
+        int score = snapshot.getScore();
+        return avoidedHosts.contains(snapshot.getDelegate())
+                ? Math.max(IntMath.saturatedAdd(score, RECENT_FAILURE_SCORE), lowestAvoidedRank)
+                : score;
+    }
+
     private static final class BalancedChannel implements LimitedChannel {
         private final LimitedChannel delegate;
         private final ChannelScoreInfo channelInfo;
+        // Null unless retries after a custom QoS response should avoid this host.
+        private final @Nullable Function<Response, Response> markCustomQosSender;
 
-        BalancedChannel(LimitedChannel delegate, ChannelScoreInfo channelInfo) {
+        BalancedChannel(LimitedChannel delegate, ChannelScoreInfo channelInfo, boolean retryCustomQosOnOtherHosts) {
             this.delegate = delegate;
             this.channelInfo = channelInfo;
+            this.markCustomQosSender = retryCustomQosOnOtherHosts ? this::markIfCustomQos : null;
         }
 
         @Override
@@ -146,11 +198,23 @@ final class BalancedNodeSelectionStrategyChannel implements LimitedChannel {
             if (maybe.isPresent()) {
                 channelInfo.observability().markRequestMade();
                 DialogueFutures.addDirectCallback(maybe.get(), channelInfo);
+                if (markCustomQosSender != null) {
+                    // Marks the response before anything downstream can see it, so RetryingChannel always knows
+                    // which host sent it.
+                    return Optional.of(DialogueFutures.transform(maybe.get(), markCustomQosSender));
+                }
                 return maybe;
             } else {
                 channelInfo.undoStartRequest();
             }
             return Optional.empty();
+        }
+
+        private Response markIfCustomQos(Response response) {
+            if (Responses.isQosDueToCustom(response)) {
+                AvoidedHosts.markSentBy(response, channelInfo);
+            }
+            return response;
         }
 
         @Override

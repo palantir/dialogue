@@ -140,6 +140,7 @@ final class ChannelCache {
                 .dnsNodeDiscovery(overrideHostIndex.isEmpty() && reloadingParams.dnsNodeDiscovery())
                 .deadlineEnforcement(reloadingParams.deadlineEnforcement())
                 .concurrencyLimiterExponentialRamp(reloadingParams.concurrencyLimiterExponentialRamp())
+                .retryCustomQosOnOtherHosts(reloadingParams.retryCustomQosOnOtherHosts())
                 .build());
     }
 
@@ -186,7 +187,8 @@ final class ChannelCache {
                 .overrideHostIndex(channelCacheRequest.overrideHostIndex().stream()
                         .mapToInt(OverrideHostIndex::index)
                         .findAny())
-                .deadlineEnforcement(channelCacheRequest.deadlineEnforcement());
+                .deadlineEnforcement(channelCacheRequest.deadlineEnforcement())
+                .retryCustomQosOnOtherHosts(channelCacheRequest.retryCustomQosOnOtherHosts());
         channelCacheRequest.concurrencyLimiterExponentialRamp().ifPresent(builder::concurrencyLimiterExponentialRamp);
         return builder.build();
     }
@@ -284,6 +286,8 @@ final class ChannelCache {
         Optional<Boolean> deadlineEnforcement();
 
         OptionalInt concurrencyLimiterExponentialRamp();
+
+        boolean retryCustomQosOnOtherHosts();
     }
 
     @Unsafe

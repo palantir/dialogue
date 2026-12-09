@@ -257,6 +257,16 @@ public final class DialogueClients {
         @Beta
         ReloadingFactory withConcurrencyLimiterExponentialRamp(int initialLimit);
 
+        /**
+         * Experimental: when a host rejects a request with a {@code Qos-Due-To: custom} response (for example because
+         * the caller is over a per-node quota), retry the request on other hosts if possible. Without this, a retry can
+         * return to the host that rejected it, because custom QoS responses don't affect how hosts are ranked. Only
+         * applies to the BALANCED node selection strategy, and doesn't change host scores or concurrency limits.
+         * Disabled by default.
+         */
+        @Beta
+        ReloadingFactory withRetryCustomQosOnOtherHosts(boolean enabled);
+
         StickyChannelFactory getStickyChannels(String serviceName);
 
         @Beta
