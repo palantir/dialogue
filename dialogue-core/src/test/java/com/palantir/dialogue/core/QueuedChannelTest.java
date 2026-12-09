@@ -28,6 +28,7 @@ import static org.mockito.Mockito.spy;
 
 import com.codahale.metrics.Counter;
 import com.github.benmanes.caffeine.cache.Ticker;
+import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.SettableFuture;
@@ -43,6 +44,7 @@ import com.palantir.tracing.DetachedSpan;
 import com.palantir.tracing.TestTracing;
 import com.palantir.tritium.metrics.registry.DefaultTaggedMetricRegistry;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -138,6 +140,35 @@ public class QueuedChannelTest {
         assertThatThrownBy(response::get)
                 .isInstanceOf(ExecutionException.class)
                 .hasCauseInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    public void testDrainingImmediatelyFailedCallsDoesNotOverflowStack() {
+        SettableFuture<Response> inFlight = SettableFuture.create();
+        AtomicBoolean failImmediately = new AtomicBoolean();
+        QueuedChannel queued = createQueue((_endpoint, _request, limitEnforcement) -> {
+            if (failImmediately.get()) {
+                // Like DeadlineAdvertisementChannel once the request's deadline has expired
+                return Optional.of(Futures.immediateFailedFuture(new SafeIllegalStateException("expired")));
+            }
+            return limitEnforcement.enforceLimits() ? Optional.empty() : Optional.of(inFlight);
+        });
+        queued.maybeExecute(TestEndpoint.GET, Request.builder().build());
+        List<ListenableFuture<Response>> queuedResponses = new ArrayList<>();
+        for (int i = 0; i < 10_000; i++) {
+            queuedResponses.add(
+                    queued.maybeExecute(TestEndpoint.GET, Request.builder().build())
+                            .get());
+        }
+
+        failImmediately.set(true);
+        inFlight.set(new TestResponse().code(200));
+
+        assertThat(queuedResponses.stream()
+                        .filter(response -> !response.isDone())
+                        .count())
+                .as("queued calls that never completed")
+                .isZero();
     }
 
     @Test
