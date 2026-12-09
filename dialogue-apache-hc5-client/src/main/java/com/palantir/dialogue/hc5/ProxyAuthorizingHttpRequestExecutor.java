@@ -58,15 +58,18 @@ final class ProxyAuthorizingHttpRequestExecutor extends RequestNotSentDetectingH
                 Preconditions.checkNotNull(provider.proxyAuthorization(), "proxyAuthorization returned null");
         request.setHeader(HttpHeaders.PROXY_AUTHORIZATION, proxyAuthorization);
         ClassicHttpResponse response = super.execute(request, conn, informationCallback, context);
-        int status = response.getCode();
-        // ConnectExec only opens a tunnel on 200 and otherwise returns the proxy's response as the target's.
-        if (status == HttpStatus.SC_OK) {
+        // Other refusals keep Apache's behaviour of returning the proxy's response as the target's, so a 403 is
+        // still not retried while a 407 is retried with the provider's fresh value.
+        if (response.getCode() != HttpStatus.SC_PROXY_AUTHENTICATION_REQUIRED) {
             return response;
         }
-        if (status == HttpStatus.SC_PROXY_AUTHENTICATION_REQUIRED) {
+        ProxyConnectRefusedException refusal = new ProxyConnectRefusedException(readBody(response.getEntity()));
+        try {
             provider.onProxyAuthorizationRejected(proxyAuthorization);
+        } catch (RuntimeException e) {
+            refusal.addSuppressed(e);
         }
-        throw new ProxyConnectRefusedException(status, readBody(response.getEntity()));
+        throw refusal;
     }
 
     /** An unreadable body must not hide the refusal. */

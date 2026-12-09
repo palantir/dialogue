@@ -448,7 +448,7 @@ public final class ApacheHttpClientChannels {
 
         /**
          * Sends {@link ProxyAuthorizationProvider#proxyAuthorization()} on every CONNECT without waiting for a 407,
-         * and fails a refused CONNECT with {@link ProxyConnectRefusedException}. Cannot be combined with
+         * and fails a CONNECT rejected with 407 with {@link ProxyConnectRefusedException}. Cannot be combined with
          * {@link ClientConfiguration#proxyCredentials()}.
          */
         public ClientBuilder proxyAuthorization(ProxyAuthorizationProvider value) {

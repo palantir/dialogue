@@ -17,30 +17,23 @@
 package com.palantir.dialogue.hc5;
 
 import com.palantir.logsafe.Arg;
-import com.palantir.logsafe.SafeArg;
 import com.palantir.logsafe.SafeLoggable;
 import java.io.IOException;
 import java.util.List;
 
 /**
- * The proxy answered the CONNECT with a status other than 200, so the request never reached the target. Only thrown
- * by clients built with a {@link ProxyAuthorizationProvider}. Without one, Apache returns the proxy's response as if
- * the target had sent it.
+ * The proxy answered the CONNECT with 407, rejecting the {@link ProxyAuthorizationProvider}'s value, so the request
+ * never reached the target. Dialogue retries it like any other {@link IOException}, using the provider's next value.
+ * Other refusals are returned as the proxy's response, as they are without a provider.
  */
 public final class ProxyConnectRefusedException extends IOException implements SafeLoggable {
-    private static final String MESSAGE = "Proxy refused the CONNECT request";
+    private static final String MESSAGE = "Proxy rejected the CONNECT request's Proxy-Authorization";
 
-    private final int statusCode;
     private final String responseBody;
 
-    ProxyConnectRefusedException(int statusCode, String responseBody) {
-        super(MESSAGE + ": {statusCode=" + statusCode + "}");
-        this.statusCode = statusCode;
+    ProxyConnectRefusedException(String responseBody) {
+        super(MESSAGE);
         this.responseBody = responseBody;
-    }
-
-    public int statusCode() {
-        return statusCode;
     }
 
     /**
@@ -58,6 +51,6 @@ public final class ProxyConnectRefusedException extends IOException implements S
 
     @Override
     public List<Arg<?>> getArgs() {
-        return List.of(SafeArg.of("statusCode", statusCode));
+        return List.of();
     }
 }

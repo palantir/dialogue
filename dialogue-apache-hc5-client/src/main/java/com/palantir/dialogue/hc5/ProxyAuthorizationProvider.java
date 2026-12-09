@@ -36,7 +36,8 @@ public interface ProxyAuthorizationProvider {
     /**
      * Called with the rejected value when the proxy answered a CONNECT with 407, so that the next
      * {@link #proxyAuthorization()} can return a fresh value. The request fails with
-     * {@link ProxyConnectRefusedException}, which Dialogue's retries treat like any other {@link IOException}.
+     * {@link ProxyConnectRefusedException}, which Dialogue's retries treat like any other {@link IOException}. An
+     * exception thrown here is attached to that failure as suppressed rather than replacing it.
      */
     default void onProxyAuthorizationRejected(String _rejectedValue) {}
 }

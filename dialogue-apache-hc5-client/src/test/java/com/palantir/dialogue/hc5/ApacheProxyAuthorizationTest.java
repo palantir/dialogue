@@ -238,17 +238,57 @@ final class ApacheProxyAuthorizationTest {
     }
 
     @Test
-    void refused_connect_is_not_reported_as_the_targets_response() throws Exception {
+    void rejected_credential_fails_with_refusal_once_retries_are_exhausted() throws Exception {
         proxyHandler = exchange -> {
-            exchange.setStatusCode(403);
+            exchange.setStatusCode(407);
             exchange.getResponseSender().send("denied");
         };
         Channel channel = channel(config(proxySelector(proxyPort, false), 0), () -> "Bearer token-1");
 
         ProxyConnectRefusedException refusal = refusal(channel);
 
-        assertThat(refusal.statusCode()).isEqualTo(403);
         assertThat(refusal.responseBody()).isEqualTo("denied");
+        assertThat(targetProxyAuthorizations).as("target was never reached").isEmpty();
+    }
+
+    @Test
+    void failing_rejection_handler_does_not_hide_the_refusal() throws Exception {
+        proxyHandler = exchange -> {
+            exchange.setStatusCode(407);
+            exchange.endExchange();
+        };
+        RuntimeException handlerFailure = new RuntimeException("handler failed");
+        ProxyAuthorizationProvider provider = new ProxyAuthorizationProvider() {
+            @Override
+            public String proxyAuthorization() {
+                return "Bearer token-1";
+            }
+
+            @Override
+            public void onProxyAuthorizationRejected(String _rejectedValue) {
+                throw handlerFailure;
+            }
+        };
+        Channel channel = channel(config(proxySelector(proxyPort, false), 0), provider);
+
+        ProxyConnectRefusedException refusal = refusal(channel);
+
+        assertThat(refusal.getSuppressed()).contains(handlerFailure);
+    }
+
+    @Test
+    void other_refusals_are_returned_as_the_proxys_response_and_not_retried() throws Exception {
+        proxyHandler = exchange -> {
+            exchange.setStatusCode(403);
+            exchange.getResponseSender().send("denied");
+        };
+        Channel channel = channel(config(proxySelector(proxyPort, false), 2), () -> "Bearer token-1");
+
+        try (Response response = channel.execute(TestEndpoint.POST, REQUEST).get()) {
+            assertThat(response.code()).isEqualTo(403);
+        }
+
+        assertThat(connectAuthorizations).containsExactly(Optional.of("Bearer token-1"));
         assertThat(targetProxyAuthorizations).as("target was never reached").isEmpty();
     }
 
