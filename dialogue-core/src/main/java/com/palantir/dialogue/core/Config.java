@@ -101,6 +101,15 @@ interface Config {
      */
     OptionalInt concurrencyLimiterExponentialRamp();
 
+    /**
+     * Whether a retry after a {@code Qos-Due-To: custom} response avoids the host that sent it, under the BALANCED
+     * node selection strategy.
+     */
+    @Value.Default
+    default boolean retryCustomQosOnOtherHosts() {
+        return false;
+    }
+
     @Value.Check
     default void check() {
         concurrencyLimiterExponentialRamp().ifPresent(ExponentialRampConcurrencyLimiter::checkInitialLimit);

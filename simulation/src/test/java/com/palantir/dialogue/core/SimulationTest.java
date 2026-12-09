@@ -275,6 +275,15 @@ final class SimulationTest {
 
     @SimulationCase
     public void custom_qos_from_one_node(Strategy strategy) {
+        customQosFromOneNode(strategy, false);
+    }
+
+    @SimulationCase
+    public void custom_qos_from_one_node_retry_on_other_hosts(Strategy strategy) {
+        customQosFromOneNode(strategy, true);
+    }
+
+    private void customQosFromOneNode(Strategy strategy, boolean retryCustomQosOnOtherHosts) {
         // Servers can enforce quotas per user on each node, and reject with 'Qos-Due-To: custom' when a user is over
         // its quota. Here this client's user is over its quota on one node only, so a retry on any other node would
         // succeed. Custom QoS responses don't affect host scores, and they come back fast, so that node keeps looking
@@ -304,7 +313,11 @@ final class SimulationTest {
                 .simulation(simulation)
                 .requestsPerSecond(1000)
                 .sendUntil(Duration.ofMinutes(1))
-                .clients(10, _i -> strategy.getChannel(simulation, servers))
+                .clients(
+                        10,
+                        _i -> retryCustomQosOnOtherHosts
+                                ? strategy.getChannelRetryingCustomQosOnOtherHosts(simulation, servers)
+                                : strategy.getChannel(simulation, servers))
                 .abortAfter(Duration.ofMinutes(10))
                 .run();
     }

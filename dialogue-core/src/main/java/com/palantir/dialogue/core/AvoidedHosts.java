@@ -30,9 +30,10 @@ import org.jspecify.annotations.Nullable;
  * rejection is a property of the request (for example a per-user quota on that node), so it is deliberately ignored
  * by host scores and concurrency limits, and it says nothing about how that host will treat other requests.
  *
- * {@link ChannelScoreInfo} marks each custom QoS response with the host that sent it. When {@link RetryingChannel}
- * retries such a response, it records that host on the request, and it removes the record when the call completes.
- * Calls that never get a custom QoS response don't create a record.
+ * When {@link Config#retryCustomQosOnOtherHosts()} is enabled, {@link BalancedNodeSelectionStrategyChannel} marks each
+ * custom QoS response with the host that sent it. When {@link RetryingChannel} retries such a response, it records
+ * that host on the request, and it removes the record when the call completes. Calls that never get a marked response
+ * don't create a record, so nothing here happens unless the setting is enabled.
  */
 final class AvoidedHosts {
     private static final RequestAttachmentKey<AvoidedHosts> AVOIDED_HOSTS =

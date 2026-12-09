@@ -109,7 +109,43 @@ client=7 endpoint	client_mean=PT2.251021555S
 client=8 endpoint	client_mean=PT2.171359468S 
 client=9 endpoint	client_mean=PT2.393319188S 
 
-         custom_qos_from_one_node[CONCURRENCY_LIMITER_ROUND_ROBIN].txt:	success=99.6%	client_mean=PT0.655285786S 	server_cpu=PT8H19M4.946S  	client_received=60000/60000	server_resps=124706	codes={200=59760, 429=240}
+         custom_qos_from_one_node[CONCURRENCY_LIMITER_ROUND_ROBIN].txt:	success=11.4%	client_mean=PT1.806030314S 	server_cpu=PT1H1M54.506S  	client_received=60000/60000	server_resps=286875	codes={200=6869, 429=53131}
+client=0 endpoint	client_mean=PT1.805291504S 
+client=1 endpoint	client_mean=PT1.810293078S 
+client=2 endpoint	client_mean=PT1.808915864S 
+client=3 endpoint	client_mean=PT1.799504664S 
+client=4 endpoint	client_mean=PT1.810701326S 
+client=5 endpoint	client_mean=PT1.807417515S 
+client=6 endpoint	client_mean=PT1.810193189S 
+client=7 endpoint	client_mean=PT1.798441029S 
+client=8 endpoint	client_mean=PT1.809937172S 
+client=9 endpoint	client_mean=PT1.799495986S 
+
+                   custom_qos_from_one_node[UNLIMITED_ROUND_ROBIN].txt:	success=11.4%	client_mean=PT1.806030314S 	server_cpu=PT1H1M54.506S  	client_received=60000/60000	server_resps=286875	codes={200=6869, 429=53131}
+client=0 endpoint	client_mean=PT1.805291504S 
+client=1 endpoint	client_mean=PT1.810293078S 
+client=2 endpoint	client_mean=PT1.808915864S 
+client=3 endpoint	client_mean=PT1.799504664S 
+client=4 endpoint	client_mean=PT1.810701326S 
+client=5 endpoint	client_mean=PT1.807417515S 
+client=6 endpoint	client_mean=PT1.810193189S 
+client=7 endpoint	client_mean=PT1.798441029S 
+client=8 endpoint	client_mean=PT1.809937172S 
+client=9 endpoint	client_mean=PT1.799495986S 
+
+custom_qos_from_one_node_retry_on_other_hosts[CONCURRENCY_LIMITER_PIN_UNTIL_ERROR].txt:	success=50.1%	client_mean=PT2.104032129S 	server_cpu=PT4H12M51.78S  	client_received=60000/60000	server_resps=179824	codes={200=30044, 429=29956}
+client=0 endpoint	client_mean=PT1.882640028S 
+client=1 endpoint	client_mean=PT1.880331183S 
+client=2 endpoint	client_mean=PT2.422496779S 
+client=3 endpoint	client_mean=PT2.380259967S 
+client=4 endpoint	client_mean=PT1.886682501S 
+client=5 endpoint	client_mean=PT1.879967679S 
+client=6 endpoint	client_mean=PT1.889803148S 
+client=7 endpoint	client_mean=PT2.251021555S 
+client=8 endpoint	client_mean=PT2.171359468S 
+client=9 endpoint	client_mean=PT2.393319188S 
+
+custom_qos_from_one_node_retry_on_other_hosts[CONCURRENCY_LIMITER_ROUND_ROBIN].txt:	success=99.6%	client_mean=PT0.655285786S 	server_cpu=PT8H19M4.946S  	client_received=60000/60000	server_resps=124706	codes={200=59760, 429=240}
 client=0 endpoint	client_mean=PT0.649386714S 
 client=1 endpoint	client_mean=PT0.652667223S 
 client=2 endpoint	client_mean=PT0.660614963S 
@@ -121,7 +157,7 @@ client=7 endpoint	client_mean=PT0.651501011S
 client=8 endpoint	client_mean=PT0.655377825S 
 client=9 endpoint	client_mean=PT0.667276698S 
 
-                   custom_qos_from_one_node[UNLIMITED_ROUND_ROBIN].txt:	success=100.0%	client_mean=PT0.625793301S 	server_cpu=PT8H20M59.981S 	client_received=60000/60000	server_resps=119981	codes={200=60000}
+custom_qos_from_one_node_retry_on_other_hosts[UNLIMITED_ROUND_ROBIN].txt:	success=100.0%	client_mean=PT0.625793301S 	server_cpu=PT8H20M59.981S 	client_received=60000/60000	server_resps=119981	codes={200=60000}
 client=0 endpoint	client_mean=PT0.626399083S 
 client=1 endpoint	client_mean=PT0.625170777S 
 client=2 endpoint	client_mean=PT0.626212227S 
@@ -799,6 +835,21 @@ client=9 endpoint	client_mean=PT0.000001S
 ## `custom_qos_from_one_node[UNLIMITED_ROUND_ROBIN]`
 <table><tr><th>develop</th><th>current</th></tr>
 <tr><td><image width=400 src="https://media.githubusercontent.com/media/palantir/dialogue/develop/simulation/src/test/resources/custom_qos_from_one_node[UNLIMITED_ROUND_ROBIN].png" /></td><td><image width=400 src="custom_qos_from_one_node[UNLIMITED_ROUND_ROBIN].png" /></td></tr></table>
+
+
+## `custom_qos_from_one_node_retry_on_other_hosts[CONCURRENCY_LIMITER_PIN_UNTIL_ERROR]`
+<table><tr><th>develop</th><th>current</th></tr>
+<tr><td><image width=400 src="https://media.githubusercontent.com/media/palantir/dialogue/develop/simulation/src/test/resources/custom_qos_from_one_node_retry_on_other_hosts[CONCURRENCY_LIMITER_PIN_UNTIL_ERROR].png" /></td><td><image width=400 src="custom_qos_from_one_node_retry_on_other_hosts[CONCURRENCY_LIMITER_PIN_UNTIL_ERROR].png" /></td></tr></table>
+
+
+## `custom_qos_from_one_node_retry_on_other_hosts[CONCURRENCY_LIMITER_ROUND_ROBIN]`
+<table><tr><th>develop</th><th>current</th></tr>
+<tr><td><image width=400 src="https://media.githubusercontent.com/media/palantir/dialogue/develop/simulation/src/test/resources/custom_qos_from_one_node_retry_on_other_hosts[CONCURRENCY_LIMITER_ROUND_ROBIN].png" /></td><td><image width=400 src="custom_qos_from_one_node_retry_on_other_hosts[CONCURRENCY_LIMITER_ROUND_ROBIN].png" /></td></tr></table>
+
+
+## `custom_qos_from_one_node_retry_on_other_hosts[UNLIMITED_ROUND_ROBIN]`
+<table><tr><th>develop</th><th>current</th></tr>
+<tr><td><image width=400 src="https://media.githubusercontent.com/media/palantir/dialogue/develop/simulation/src/test/resources/custom_qos_from_one_node_retry_on_other_hosts[UNLIMITED_ROUND_ROBIN].png" /></td><td><image width=400 src="custom_qos_from_one_node_retry_on_other_hosts[UNLIMITED_ROUND_ROBIN].png" /></td></tr></table>
 
 
 ## `drastic_slowdown[CONCURRENCY_LIMITER_PIN_UNTIL_ERROR]`

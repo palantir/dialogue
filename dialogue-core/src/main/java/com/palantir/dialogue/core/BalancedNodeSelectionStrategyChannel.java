@@ -37,7 +37,9 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Optional;
 import java.util.Random;
+import java.util.function.Function;
 import java.util.stream.IntStream;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Chooses nodes to achieve the best possible client-side load balancing, by computing a 'score' for each channel and
@@ -67,12 +69,13 @@ final class BalancedNodeSelectionStrategyChannel implements LimitedChannel {
             Random random,
             Ticker ticker,
             TaggedMetricRegistry taggedMetrics,
-            String channelName) {
+            String channelName,
+            boolean retryCustomQosOnOtherHosts) {
         Preconditions.checkState(channels.size() >= 2, "At least two channels required");
         this.tracker = new BalancedScoreTracker(channels.size(), random, ticker, taggedMetrics, channelName);
         this.channels = IntStream.range(0, channels.size())
                 .mapToObj(index -> new BalancedChannel(
-                        channels.get(index), tracker.channelStats().get(index)))
+                        channels.get(index), tracker.channelStats().get(index), retryCustomQosOnOtherHosts))
                 .collect(ImmutableList.toImmutableList());
         log.debug("Initialized", SafeArg.of("count", channels.size()), UnsafeArg.of("channels", channels));
     }
@@ -176,10 +179,13 @@ final class BalancedNodeSelectionStrategyChannel implements LimitedChannel {
     private static final class BalancedChannel implements LimitedChannel {
         private final LimitedChannel delegate;
         private final ChannelScoreInfo channelInfo;
+        // Null unless retries after a custom QoS response should avoid this host.
+        private final @Nullable Function<Response, Response> markCustomQosSender;
 
-        BalancedChannel(LimitedChannel delegate, ChannelScoreInfo channelInfo) {
+        BalancedChannel(LimitedChannel delegate, ChannelScoreInfo channelInfo, boolean retryCustomQosOnOtherHosts) {
             this.delegate = delegate;
             this.channelInfo = channelInfo;
+            this.markCustomQosSender = retryCustomQosOnOtherHosts ? this::markIfCustomQos : null;
         }
 
         @Override
@@ -191,18 +197,24 @@ final class BalancedNodeSelectionStrategyChannel implements LimitedChannel {
 
             if (maybe.isPresent()) {
                 channelInfo.observability().markRequestMade();
-                ListenableFuture<Response> responseFuture = maybe.get();
-                DialogueFutures.addDirectCallback(responseFuture, channelInfo);
-                return Optional.of(DialogueFutures.transform(responseFuture, response -> {
-                    if (Responses.isQosDueToCustom(response)) {
-                        AvoidedHosts.markSentBy(response, channelInfo);
-                    }
-                    return response;
-                }));
+                DialogueFutures.addDirectCallback(maybe.get(), channelInfo);
+                if (markCustomQosSender != null) {
+                    // Marks the response before anything downstream can see it, so RetryingChannel always knows
+                    // which host sent it.
+                    return Optional.of(DialogueFutures.transform(maybe.get(), markCustomQosSender));
+                }
+                return maybe;
             } else {
                 channelInfo.undoStartRequest();
             }
             return Optional.empty();
+        }
+
+        private Response markIfCustomQos(Response response) {
+            if (Responses.isQosDueToCustom(response)) {
+                AvoidedHosts.markSentBy(response, channelInfo);
+            }
+            return response;
         }
 
         @Override

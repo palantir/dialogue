@@ -73,6 +73,7 @@ import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.nio.file.Paths;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -82,6 +83,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import org.assertj.core.data.Percentage;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
@@ -712,51 +714,71 @@ public final class DialogueChannelTest {
     }
 
     @Test
-    void retry_after_custom_qos_avoids_the_host_that_sent_it() throws ExecutionException {
+    void retry_after_custom_qos_avoids_the_host_that_sent_it_when_enabled() {
+        assertThat(callsWithOneCustomQosHost(builder -> builder.retryCustomQosOnOtherHosts(true)))
+                .allSatisfy(call -> {
+                    assertThat(call.code()).isEqualTo(200);
+                    assertThat(call.rejections())
+                            .as("the call should not be retried on the host that rejected it")
+                            .isLessThanOrEqualTo(1);
+                });
+    }
+
+    @Test
+    void retry_after_custom_qos_can_return_to_the_host_that_sent_it_by_default() {
+        assertThat(callsWithOneCustomQosHost(builder -> builder))
+                .as("without opting in, some call should be retried on the host that rejected it")
+                .anySatisfy(call -> assertThat(call.rejections()).isGreaterThan(1));
+    }
+
+    /** Makes 100 calls to two hosts, one of which rejects every request with a custom QoS response. */
+    private List<CustomQosCall> callsWithOneCustomQosHost(UnaryOperator<DialogueChannel.Builder> configure) {
         String rejectingUri = "http://localhost";
-        AtomicInteger attempts = new AtomicInteger();
+        AtomicInteger rejections = new AtomicInteger();
         DialogueChannelFactory factory = args -> {
             Channel hostChannel = Mockito.mock(Channel.class);
             lenient().when(hostChannel.execute(eq(endpoint), any())).thenAnswer((Answer<ListenableFuture<Response>>)
                     _invocation -> {
-                        attempts.incrementAndGet();
-                        TestResponse hostResponse = new TestResponse().code(200);
-                        if (args.uri().equals(rejectingUri)) {
-                            hostResponse.code(429);
-                            QosReasons.encodeToResponse(
-                                    QosReason.builder()
-                                            .reason("per-user-quota")
-                                            .dueTo(DueTo.CUSTOM)
-                                            .build(),
-                                    hostResponse,
-                                    TestResponseQosEncoder.INSTANCE);
+                        if (!args.uri().equals(rejectingUri)) {
+                            return Futures.immediateFuture(new TestResponse().code(200));
                         }
-                        return Futures.immediateFuture(hostResponse);
+                        rejections.incrementAndGet();
+                        TestResponse rejection = new TestResponse().code(429);
+                        QosReasons.encodeToResponse(
+                                QosReason.builder()
+                                        .reason("per-user-quota")
+                                        .dueTo(DueTo.CUSTOM)
+                                        .build(),
+                                rejection,
+                                TestResponseQosEncoder.INSTANCE);
+                        return Futures.immediateFuture(rejection);
                     });
             return hostChannel;
         };
-        channel = DialogueChannel.builder()
-                .channelName("my-channel")
-                .clientConfiguration(ClientConfiguration.builder()
-                        .from(stubConfig)
-                        .uris(ImmutableList.of(rejectingUri, "http://localhost2"))
-                        .backoffSlotSize(Duration.ZERO)
-                        .build())
-                .factory(factory)
-                .random(new Random(1L))
+        channel = configure
+                .apply(DialogueChannel.builder()
+                        .channelName("my-channel")
+                        .clientConfiguration(ClientConfiguration.builder()
+                                .from(stubConfig)
+                                .uris(ImmutableList.of(rejectingUri, "http://localhost2"))
+                                .backoffSlotSize(Duration.ZERO)
+                                .build())
+                        .factory(factory)
+                        .random(new Random(1L)))
                 .build();
 
+        List<CustomQosCall> calls = new ArrayList<>();
         for (int i = 0; i < 100; i++) {
-            attempts.set(0);
-            try (Response result =
-                    Futures.getDone(channel.execute(endpoint, Request.builder().build()))) {
-                assertThat(result.code()).as("call %s", i).isEqualTo(200);
+            rejections.set(0);
+            try (Response result = Futures.getUnchecked(
+                    channel.execute(endpoint, Request.builder().build()))) {
+                calls.add(new CustomQosCall(result.code(), rejections.get()));
             }
-            assertThat(attempts.get())
-                    .as("call %s should not be retried on the host that rejected it", i)
-                    .isLessThanOrEqualTo(2);
         }
+        return calls;
     }
+
+    private record CustomQosCall(int code, int rejections) {}
 
     private Request createRequestWithAddExecutedOnAttachment() {
         Request newRequest = Request.builder().build();

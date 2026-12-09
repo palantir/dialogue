@@ -87,9 +87,9 @@ class BalancedNodeSelectionStrategyChannelTest {
     @BeforeEach
     public void before() {
         channel = new BalancedNodeSelectionStrategyChannel(
-                ImmutableList.of(chan1, chan2), random, clock, new DefaultTaggedMetricRegistry(), "channelName");
+                ImmutableList.of(chan1, chan2), random, clock, new DefaultTaggedMetricRegistry(), "channelName", true);
         rttChannel = new BalancedNodeSelectionStrategyChannel(
-                ImmutableList.of(chan1, chan2), random, clock, new DefaultTaggedMetricRegistry(), "channelName");
+                ImmutableList.of(chan1, chan2), random, clock, new DefaultTaggedMetricRegistry(), "channelName", false);
     }
 
     @Test
@@ -308,7 +308,12 @@ class BalancedNodeSelectionStrategyChannelTest {
     @Test
     void retry_skips_a_host_over_the_give_up_threshold_and_still_tries_an_avoided_host() {
         channel = new BalancedNodeSelectionStrategyChannel(
-                ImmutableList.of(chan1, chan2, chan3), random, clock, new DefaultTaggedMetricRegistry(), "channelName");
+                ImmutableList.of(chan1, chan2, chan3),
+                random,
+                clock,
+                new DefaultTaggedMetricRegistry(),
+                "channelName",
+                true);
         AtomicBoolean avoidedHostAccepts = rejectWithCustomQos(chan1);
         AtomicBoolean refusingHostAccepts = acceptWithPendingResponse(chan2);
         AtomicBoolean busyHostAccepts = acceptWithPendingResponse(chan3);
@@ -376,6 +381,27 @@ class BalancedNodeSelectionStrategyChannelTest {
         channel.maybeExecute(endpoint, request, LimitEnforcement.DEFAULT_ENABLED);
 
         assertThat(AvoidedHosts.avoidSender(request, response)).isEqualTo(expectMarked);
+    }
+
+    @Test
+    void custom_qos_responses_are_not_marked_when_disabled() {
+        channel = new BalancedNodeSelectionStrategyChannel(
+                ImmutableList.of(chan1, chan2), random, clock, new DefaultTaggedMetricRegistry(), "channelName", false);
+        TestResponse response = new TestResponse().code(429);
+        QosReasons.encodeToResponse(
+                QosReason.builder().reason("reason").dueTo(DueTo.CUSTOM).build(),
+                response,
+                TestResponseQosEncoder.INSTANCE);
+        lenient()
+                .when(chan1.maybeExecute(any(), any(), eq(LimitEnforcement.DEFAULT_ENABLED)))
+                .thenReturn(Optional.of(Futures.immediateFuture(response)));
+        lenient()
+                .when(chan2.maybeExecute(any(), any(), eq(LimitEnforcement.DEFAULT_ENABLED)))
+                .thenReturn(Optional.of(Futures.immediateFuture(response)));
+
+        channel.maybeExecute(endpoint, request, LimitEnforcement.DEFAULT_ENABLED);
+
+        assertThat(AvoidedHosts.avoidSender(request, response)).isFalse();
     }
 
     /**

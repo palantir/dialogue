@@ -180,6 +180,16 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
             return this;
         }
 
+        /**
+         * Experimental: when a host rejects a request with a {@code Qos-Due-To: custom} response, retry the request on
+         * other hosts if possible. Only applies to the BALANCED node selection strategy. Disabled by default.
+         */
+        @Beta
+        public Builder retryCustomQosOnOtherHosts(boolean retryCustomQosOnOtherHosts) {
+            builder.retryCustomQosOnOtherHosts(retryCustomQosOnOtherHosts);
+            return this;
+        }
+
         @VisibleForTesting
         Builder random(Random value) {
             builder.random(value);
