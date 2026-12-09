@@ -1,0 +1,183 @@
+/*
+ * (c) Copyright 2026 Palantir Technologies Inc. All rights reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.palantir.dialogue.otherpackage;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
+
+import com.fasterxml.jackson.annotation.JsonValue;
+import com.google.common.collect.Iterables;
+import com.google.common.util.concurrent.Futures;
+import com.palantir.conjure.java.api.config.service.ServiceConfiguration;
+import com.palantir.conjure.java.client.config.ClientConfiguration;
+import com.palantir.conjure.java.client.config.ClientConfigurations;
+import com.palantir.conjure.java.config.ssl.SslSocketFactories;
+import com.palantir.conjure.java.dialogue.serde.DefaultConjureRuntime;
+import com.palantir.dialogue.Channel;
+import com.palantir.dialogue.EndpointChannel;
+import com.palantir.dialogue.EndpointChannelFactory;
+import com.palantir.dialogue.Request;
+import com.palantir.dialogue.RequestBody;
+import com.palantir.dialogue.Response;
+import com.palantir.dialogue.Serializer;
+import com.palantir.dialogue.TestConfigurations;
+import com.palantir.dialogue.TestEndpoint;
+import com.palantir.dialogue.TypeMarker;
+import com.palantir.dialogue.clients.DialogueClients;
+import com.palantir.refreshable.Refreshable;
+import io.undertow.Undertow;
+import io.undertow.server.HttpServerExchange;
+import io.undertow.server.handlers.BlockingHandler;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.time.Duration;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import javax.net.ssl.SSLContext;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+class FailedRequestBodyTest {
+
+    /** What the server read for each request: the body length, or -1 if the request was aborted. */
+    private final List<Integer> received = new CopyOnWriteArrayList<>();
+
+    private Undertow undertow;
+
+    @AfterEach
+    void after() {
+        if (undertow != null) {
+            undertow.stop();
+        }
+    }
+
+    @Test
+    void server_never_receives_a_complete_request_when_the_body_fails_to_write() {
+        EndpointChannel endpoint = endpoint(startServer());
+        Serializer<Optional<FailsToSerialize>> serializer =
+                DefaultConjureRuntime.builder().build().bodySerDe().serializer(new TypeMarker<>() {});
+
+        assertThatThrownBy(() -> Futures.getUnchecked(endpoint.execute(Request.builder()
+                        .body(serializer.serialize(Optional.of(new FailsToSerialize())))
+                        .build())))
+                .hasRootCauseInstanceOf(IllegalStateException.class);
+
+        // A conjure server reads an empty optional body as Optional.empty() and invokes the endpoint. Each of the
+        // three attempts is checked once the server has handled whatever reached it.
+        await().pollDelay(Duration.ofMillis(500))
+                .atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> assertThat(received).doesNotContain(0));
+    }
+
+    @Test
+    void server_sees_an_aborted_request_when_the_body_fails_after_writing() {
+        EndpointChannel endpoint = endpoint(startServer());
+
+        assertThatThrownBy(() -> Futures.getUnchecked(endpoint.execute(
+                        Request.builder().body(new FailsAfterWriting()).build())))
+                .hasRootCauseInstanceOf(IllegalStateException.class);
+        // The written bytes reach the server, but never as a complete request
+        await().atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> assertThat(received).containsExactly(-1));
+
+        // The client recovers on a new connection
+        try (Response response = Futures.getUnchecked(endpoint.execute(
+                Request.builder().body(new FailsAfterWriting(false)).build()))) {
+            assertThat(response.code()).isEqualTo(200);
+        }
+        assertThat(received).containsExactly(-1, FailsAfterWriting.SIZE);
+    }
+
+    private EndpointChannel endpoint(ServiceConfiguration serviceConfig) {
+        Channel channel = DialogueClients.create(Refreshable.only(null))
+                .withUserAgent(TestConfigurations.AGENT)
+                .getNonReloadingChannel(
+                        "test",
+                        ClientConfiguration.builder()
+                                .from(ClientConfigurations.of(serviceConfig))
+                                .maxNumRetries(2)
+                                .build());
+        return ((EndpointChannelFactory) channel).endpoint(TestEndpoint.POST);
+    }
+
+    private ServiceConfiguration startServer() {
+        SSLContext sslContext = SslSocketFactories.createSslContext(TestConfigurations.SSL_CONFIG);
+        undertow = Undertow.builder()
+                .addHttpsListener(0, "localhost", sslContext, new BlockingHandler(this::handle))
+                .build();
+        undertow.start();
+        Undertow.ListenerInfo listenerInfo = Iterables.getOnlyElement(undertow.getListenerInfo());
+        return ServiceConfiguration.builder()
+                .security(TestConfigurations.SSL_CONFIG)
+                .addUris(String.format(
+                        "https://localhost:%d/", ((InetSocketAddress) listenerInfo.getAddress()).getPort()))
+                .build();
+    }
+
+    private void handle(HttpServerExchange exchange) {
+        try {
+            received.add(exchange.getInputStream().readAllBytes().length);
+        } catch (IOException e) {
+            received.add(-1);
+        }
+    }
+
+    private static final class FailsAfterWriting implements RequestBody {
+        private static final int SIZE = 64 * 1024;
+        private final boolean fail;
+
+        FailsAfterWriting() {
+            this(true);
+        }
+
+        FailsAfterWriting(boolean fail) {
+            this.fail = fail;
+        }
+
+        @Override
+        public void writeTo(OutputStream output) throws IOException {
+            output.write(new byte[SIZE]);
+            if (fail) {
+                throw new IllegalStateException("bug while writing");
+            }
+        }
+
+        @Override
+        public String contentType() {
+            return "application/octet-stream";
+        }
+
+        @Override
+        public boolean repeatable() {
+            return true;
+        }
+
+        @Override
+        public void close() {}
+    }
+
+    private static final class FailsToSerialize {
+        @JsonValue
+        @SuppressWarnings("DoNotCallSuggester") // Jackson calls it
+        String value() {
+            throw new IllegalStateException("bug in a serializer");
+        }
+    }
+}
