@@ -19,13 +19,17 @@ package com.palantir.dialogue.hc5;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.ByteArrayOutputStream;
+import java.lang.ref.Cleaner;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 
 class CleanerSupportTest {
+
+    private static final InheritableThreadLocal<Object> request = new InheritableThreadLocal<>();
 
     @Test
     void testCleaner() {
@@ -35,6 +39,33 @@ class CleanerSupportTest {
             attemptToGarbageCollect();
             assertThat(counter).hasValue(1);
         });
+    }
+
+    @Test
+    void lazyCleanerDaemonDoesNotInheritRequestContext() throws Exception {
+        request.set(new Object());
+        ClassLoader callerLoader = Thread.currentThread().getContextClassLoader();
+        Cleaner cleaner;
+        try {
+            Thread.currentThread().setContextClassLoader(new ClassLoader(callerLoader) {});
+            cleaner = CleanerSupport.createCleaner("test-dialogue-cleaner");
+        } finally {
+            Thread.currentThread().setContextClassLoader(callerLoader);
+            request.remove();
+        }
+
+        FutureTask<Void> checkContext = new FutureTask<>(() -> {
+            assertThat(Thread.currentThread().isDaemon()).isTrue();
+            assertThat(Thread.currentThread().getContextClassLoader()).isSameAs(ClassLoader.getSystemClassLoader());
+            assertThat(request.get()).isNull();
+            return null;
+        });
+        cleaner.register(new Object(), checkContext);
+        Awaitility.waitAtMost(Duration.ofSeconds(3)).until(() -> {
+            attemptToGarbageCollect();
+            return checkContext.isDone();
+        });
+        checkContext.get();
     }
 
     private static void attemptToGarbageCollect() {
