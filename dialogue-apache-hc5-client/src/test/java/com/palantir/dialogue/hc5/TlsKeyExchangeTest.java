@@ -243,6 +243,20 @@ final class TlsKeyExchangeTest {
                 .hasMessageContaining("Received fatal alert");
     }
 
+    @ParameterizedTest
+    @EnumSource(
+            value = TlsKeyExchangeMode.class,
+            names = {"PREFER_PQ", "CLASSICAL"})
+    void handshake_tls12OnlyServer_succeedsInNonStrictModes(TlsKeyExchangeMode mode) throws Exception {
+        assertThat(handshakeWithServerProtocols(new String[] {"TLSv1.2"}, mode)).isEqualTo("TLSv1.2");
+    }
+
+    @Test
+    void handshake_tls12OnlyServer_strictPqFails() {
+        assertThatThrownBy(() -> handshakeWithServerProtocols(new String[] {"TLSv1.2"}, TlsKeyExchangeMode.STRICT_PQ))
+                .isInstanceOf(SSLException.class);
+    }
+
     @Test
     void clientBuilder_strictPq_buildsWhenJvmExcludesHybridGroup() throws IOException {
         assumeHybridGroupEnabledByDefault();
@@ -269,6 +283,17 @@ final class TlsKeyExchangeTest {
         assertThatThrownBy(() -> ApacheHttpClientChannels.create(conf, "test"))
                 .isInstanceOf(SafeIllegalStateException.class)
                 .hasMessageContaining("STRICT_PQ");
+    }
+
+    @Test
+    void clientBuilder_strictPq_customSocketFactory_skipsDefaultProviderCheck() throws IOException {
+        assumeHybridGroupDisabledByDefault();
+        ClientConfiguration conf = classicalOnlyConfiguration(TlsKeyExchangeMode.STRICT_PQ);
+        ApacheHttpClientChannels.clientBuilder()
+                .clientConfiguration(conf)
+                .clientName("test")
+                .build()
+                .close();
     }
 
     @Test
@@ -378,6 +403,17 @@ final class TlsKeyExchangeTest {
         }
     }
 
+    /** Performs a handshake against a server restricted to {@code serverProtocols}. */
+    private static String handshakeWithServerProtocols(String[] serverProtocols, TlsKeyExchangeMode mode)
+            throws Exception {
+        return handshake(
+                SslSocketFactories.createSslContext(TestConfigurations.SSL_CONFIG)
+                        .getSocketFactory(),
+                serverProtocols,
+                null,
+                mode);
+    }
+
     /**
      * Performs a handshake from a client in the given mode with a server using the given named groups, or the JVM
      * defaults if null, returning the negotiated protocol.
@@ -394,14 +430,28 @@ final class TlsKeyExchangeTest {
     private static String handshake(
             SSLSocketFactory clientSocketFactory, String @Nullable [] serverNamedGroups, TlsKeyExchangeMode mode)
             throws Exception {
+        return handshake(clientSocketFactory, null, serverNamedGroups, mode);
+    }
+
+    private static String handshake(
+            SSLSocketFactory clientSocketFactory,
+            String @Nullable [] serverProtocols,
+            String @Nullable [] serverNamedGroups,
+            TlsKeyExchangeMode mode)
+            throws Exception {
         SSLContext sslContext = SslSocketFactories.createSslContext(TestConfigurations.SSL_CONFIG);
         DialogueTlsSocketStrategy strategy = strategy(clientSocketFactory, mode);
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try (SSLServerSocket server = (SSLServerSocket)
                 sslContext.getServerSocketFactory().createServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            if (serverNamedGroups != null) {
+            if (serverProtocols != null || serverNamedGroups != null) {
                 SSLParameters serverParameters = server.getSSLParameters();
-                setNamedGroups(serverParameters, serverNamedGroups);
+                if (serverProtocols != null) {
+                    serverParameters.setProtocols(serverProtocols);
+                }
+                if (serverNamedGroups != null) {
+                    setNamedGroups(serverParameters, serverNamedGroups);
+                }
                 server.setSSLParameters(serverParameters);
             }
             Future<?> serverHandshake = executor.submit(() -> {
