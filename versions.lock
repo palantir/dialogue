@@ -36,21 +36,21 @@ com.google.j2objc:j2objc-annotations:3.1 (1 constraints: b809f1a0)
 
 com.palantir.common:streams:2.18.0 (1 constraints: 3d05473b)
 
-com.palantir.conjure.java:conjure-lib:8.107.0 (2 constraints: 8f2437b5)
+com.palantir.conjure.java:conjure-lib:8.107.0 (2 constraints: 932443b5)
 
-com.palantir.conjure.java.api:errors:2.85.0 (4 constraints: c73d7e99)
+com.palantir.conjure.java.api:errors:2.85.0 (4 constraints: d83aea00)
 
-com.palantir.conjure.java.api:service-config:2.85.0 (2 constraints: 501c1206)
+com.palantir.conjure.java.api:service-config:2.85.0 (2 constraints: 61199bdd)
 
-com.palantir.conjure.java.api:ssl-config:2.85.0 (4 constraints: ee44341d)
+com.palantir.conjure.java.api:ssl-config:2.85.0 (4 constraints: 103f4ba3)
 
-com.palantir.conjure.java.runtime:client-config:8.53.0-7-g8c97142 (1 constraints: dc072485)
+com.palantir.conjure.java.runtime:client-config:8.54.0 (1 constraints: 43056f3b)
 
-com.palantir.conjure.java.runtime:conjure-java-jackson-optimizations:8.53.0-7-g8c97142 (1 constraints: 201f80ee)
+com.palantir.conjure.java.runtime:conjure-java-jackson-optimizations:8.54.0 (1 constraints: 871cd0a4)
 
-com.palantir.conjure.java.runtime:conjure-java-jackson-serialization:8.53.0-7-g8c97142 (2 constraints: fe18d7d8)
+com.palantir.conjure.java.runtime:conjure-java-jackson-serialization:8.54.0 (2 constraints: 6516d90f)
 
-com.palantir.conjure.java.runtime:keystores:8.53.0-7-g8c97142 (2 constraints: 971ed9ff)
+com.palantir.conjure.java.runtime:keystores:8.54.0 (2 constraints: 651937de)
 
 com.palantir.deadlines:deadlines:0.32.0 (1 constraints: 3705313b)
 
@@ -58,7 +58,7 @@ com.palantir.goethe:goethe:0.32.0 (1 constraints: 3705313b)
 
 com.palantir.javapoet:javapoet:0.23.0 (2 constraints: 2b113aee)
 
-com.palantir.refreshable:refreshable:2.21.0 (2 constraints: 4c1916db)
+com.palantir.refreshable:refreshable:2.21.0 (2 constraints: 4d1919db)
 
 com.palantir.ri:resource-identifier:2.27.0 (2 constraints: 5f15feda)
 
