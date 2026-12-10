@@ -21,6 +21,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 import com.fasterxml.jackson.annotation.JsonValue;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.util.concurrent.Futures;
 import com.palantir.conjure.java.api.config.service.ServiceConfiguration;
@@ -29,8 +30,10 @@ import com.palantir.conjure.java.client.config.ClientConfigurations;
 import com.palantir.conjure.java.config.ssl.SslSocketFactories;
 import com.palantir.conjure.java.dialogue.serde.DefaultConjureRuntime;
 import com.palantir.dialogue.Channel;
+import com.palantir.dialogue.Endpoint;
 import com.palantir.dialogue.EndpointChannel;
 import com.palantir.dialogue.EndpointChannelFactory;
+import com.palantir.dialogue.HttpMethod;
 import com.palantir.dialogue.Request;
 import com.palantir.dialogue.RequestBody;
 import com.palantir.dialogue.Response;
@@ -38,6 +41,7 @@ import com.palantir.dialogue.Serializer;
 import com.palantir.dialogue.TestConfigurations;
 import com.palantir.dialogue.TestEndpoint;
 import com.palantir.dialogue.TypeMarker;
+import com.palantir.dialogue.UrlBuilder;
 import com.palantir.dialogue.clients.DialogueClients;
 import com.palantir.refreshable.Refreshable;
 import io.undertow.Undertow;
@@ -48,7 +52,9 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import javax.net.ssl.SSLContext;
 import org.junit.jupiter.api.AfterEach;
@@ -87,6 +93,27 @@ class FailedRequestBodyTest {
     }
 
     @Test
+    void server_never_receives_a_complete_compressed_request_when_the_body_fails_to_write() {
+        EndpointChannel endpoint = endpoint(startServer(), CompressedPost.INSTANCE);
+
+        assertThatThrownBy(() -> Futures.getUnchecked(endpoint.execute(
+                        Request.builder().body(new FailsAfterWriting()).build())))
+                .hasRootCauseInstanceOf(IllegalStateException.class);
+
+        // Closing the compressor writes a valid gzip stream, which must not reach the server as a complete request
+        await().pollDelay(Duration.ofMillis(500))
+                .atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> assertThat(received).containsOnly(-1));
+
+        // A body that succeeds still completes the request once the compressor finishes
+        try (Response response = Futures.getUnchecked(endpoint.execute(
+                Request.builder().body(new FailsAfterWriting(false)).build()))) {
+            assertThat(response.code()).isEqualTo(200);
+        }
+        assertThat(received).last().isNotEqualTo(-1);
+    }
+
+    @Test
     void server_sees_an_aborted_request_when_the_body_fails_after_writing() {
         EndpointChannel endpoint = endpoint(startServer());
 
@@ -106,6 +133,10 @@ class FailedRequestBodyTest {
     }
 
     private EndpointChannel endpoint(ServiceConfiguration serviceConfig) {
+        return endpoint(serviceConfig, TestEndpoint.POST);
+    }
+
+    private EndpointChannel endpoint(ServiceConfiguration serviceConfig, Endpoint endpoint) {
         Channel channel = DialogueClients.create(Refreshable.only(null))
                 .withUserAgent(TestConfigurations.AGENT)
                 .getNonReloadingChannel(
@@ -114,7 +145,7 @@ class FailedRequestBodyTest {
                                 .from(ClientConfigurations.of(serviceConfig))
                                 .maxNumRetries(2)
                                 .build());
-        return ((EndpointChannelFactory) channel).endpoint(TestEndpoint.POST);
+        return ((EndpointChannelFactory) channel).endpoint(endpoint);
     }
 
     private ServiceConfiguration startServer() {
@@ -171,6 +202,40 @@ class FailedRequestBodyTest {
 
         @Override
         public void close() {}
+    }
+
+    private enum CompressedPost implements Endpoint {
+        INSTANCE;
+
+        @Override
+        public void renderPath(Map<String, String> params, UrlBuilder url) {
+            TestEndpoint.POST.renderPath(params, url);
+        }
+
+        @Override
+        public HttpMethod httpMethod() {
+            return HttpMethod.POST;
+        }
+
+        @Override
+        public String serviceName() {
+            return TestEndpoint.POST.serviceName();
+        }
+
+        @Override
+        public String endpointName() {
+            return TestEndpoint.POST.endpointName();
+        }
+
+        @Override
+        public String version() {
+            return TestEndpoint.POST.version();
+        }
+
+        @Override
+        public Set<String> tags() {
+            return ImmutableSet.of("compress-request");
+        }
     }
 
     private static final class FailsToSerialize {

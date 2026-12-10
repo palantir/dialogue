@@ -587,6 +587,13 @@ final class ApacheHttpClientBlockingChannel implements BlockingChannel {
         public void write(int value) throws IOException {
             out.write(value);
         }
+
+        /**
+         * The connection closes the stream once the body is written. Closing it ends the request body, so a body that
+         * closes its stream while failing, for example by finishing a compressor, must not complete the request.
+         */
+        @Override
+        public void close() {}
     }
 
     private static final class ResponseInputStream extends FilterInputStream {
