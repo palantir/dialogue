@@ -35,6 +35,7 @@ import com.palantir.dialogue.TestResponse;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -43,6 +44,7 @@ import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 class RequestContentTypeNegotiationChannelTest {
@@ -53,6 +55,8 @@ class RequestContentTypeNegotiationChannelTest {
     private static final ImmutableList<String> SUPPORTED = ImmutableList.of(SMILE, JSON, CBOR);
 
     private final Set<String> unavailable = ConcurrentHashMap.newKeySet();
+    private final Set<String> unencodable = ConcurrentHashMap.newKeySet();
+    private boolean smileCannotEncode;
     private final RecordingChannel delegate = new RecordingChannel();
     private final ChannelState hostState = new ChannelState();
     private final Channel channel = RequestContentTypeNegotiationChannel.create(delegate, hostState);
@@ -70,12 +74,20 @@ class RequestContentTypeNegotiationChannelTest {
     }
 
     @Test
-    void readsEveryAcceptFieldLine() {
-        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON).withHeader(HttpHeaders.ACCEPT, SMILE));
+    void learnsWithoutCopyingResponseHeaders() {
+        HeaderCountingResponse jsonOnly =
+                new HeaderCountingResponse(new TestResponse().withHeader(HttpHeaders.ACCEPT, JSON));
+        HeaderCountingResponse advertising =
+                new HeaderCountingResponse(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
+        delegate.respond(jsonOnly);
+        delegate.respond(advertising);
         delegate.respond(new TestResponse());
-        execute(request());
-        execute(request());
-        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE);
+        for (int i = 0; i < 3; i++) {
+            execute(request());
+        }
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, JSON, SMILE);
+        assertThat(jsonOnly.headerMapCalls).isZero();
+        assertThat(advertising.headerMapCalls).isZero();
     }
 
     @Test
@@ -131,6 +143,45 @@ class RequestContentTypeNegotiationChannelTest {
         execute(request());
         assertThatThrownBy(() -> execute(request())).hasRootCause(failure);
         assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE);
+    }
+
+    @Test
+    void propagatesConnectionFailuresWhileWritingSmile() {
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
+        execute(request());
+        IOException failure = new IOException("Connection reset");
+        delegate.connectionFailure = failure;
+
+        assertThatThrownBy(() -> execute(request())).hasRootCause(failure);
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE);
+    }
+
+    @Test
+    void propagatesConnectionFailuresWhileAnotherRequestStopsTheTypeOfferingSmile() {
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
+        execute(request());
+        IOException failure = new IOException("Connection reset");
+        // Another request of the same type fails to encode while this one is written
+        delegate.connectionFailure = failure;
+        delegate.beforeWrite = () -> unencodable.add(SMILE);
+
+        assertThatThrownBy(() -> execute(request())).hasRootCause(failure);
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE);
+    }
+
+    @Test
+    void resendsBodyAsItIsWhenItCannotEncodeItsValueAsSmile() {
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
+        TestResponse resent = new TestResponse();
+        delegate.respond(resent);
+        delegate.respond(new TestResponse());
+
+        execute(request());
+        smileCannotEncode = true;
+        assertThat(execute(request())).isSameAs(resent);
+        // The body no longer offers SMILE
+        execute(request());
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE, JSON, JSON);
     }
 
     @Test
@@ -262,7 +313,13 @@ class RequestContentTypeNegotiationChannelTest {
         }
 
         @Override
-        public void writeTo(OutputStream _output) {}
+        public void writeTo(OutputStream output) throws IOException {
+            output.write(contentType.getBytes(StandardCharsets.UTF_8));
+            if (contentType.equals(SMILE) && smileCannotEncode) {
+                unencodable.add(SMILE);
+                throw new IOException("Cannot encode value as SMILE");
+            }
+        }
 
         @Override
         public String contentType() {
@@ -276,7 +333,9 @@ class RequestContentTypeNegotiationChannelTest {
 
         @Override
         public List<String> supportedContentTypes() {
-            return supported;
+            return supported.stream()
+                    .filter(value -> !unencodable.contains(value))
+                    .toList();
         }
 
         @Override
@@ -293,6 +352,8 @@ class RequestContentTypeNegotiationChannelTest {
     private static final class RecordingChannel implements Channel {
         private final Queue<Supplier<ListenableFuture<Response>>> responses = new ArrayDeque<>();
         private final List<String> sentContentTypes = new ArrayList<>();
+        private Runnable beforeWrite = () -> {};
+        private @Nullable IOException connectionFailure;
 
         void respond(Response response) {
             responses.add(() -> Futures.immediateFuture(response));
@@ -304,7 +365,22 @@ class RequestContentTypeNegotiationChannelTest {
 
         @Override
         public ListenableFuture<Response> execute(Endpoint _endpoint, Request request) {
-            sentContentTypes.add(request.body().orElseThrow().contentType());
+            RequestBody body = request.body().orElseThrow();
+            sentContentTypes.add(body.contentType());
+            try {
+                beforeWrite.run();
+                body.writeTo(
+                        connectionFailure == null
+                                ? OutputStream.nullOutputStream()
+                                : new OutputStream() {
+                                    @Override
+                                    public void write(int _value) throws IOException {
+                                        throw connectionFailure;
+                                    }
+                                });
+            } catch (IOException | RuntimeException e) {
+                return Futures.immediateFailedFuture(e);
+            }
             return responses.remove().get();
         }
     }
@@ -312,6 +388,7 @@ class RequestContentTypeNegotiationChannelTest {
     private static final class HeaderCountingResponse implements Response {
         private final Response delegate;
         private int headerCalls;
+        private int headerMapCalls;
 
         HeaderCountingResponse(Response delegate) {
             this.delegate = delegate;
@@ -330,6 +407,7 @@ class RequestContentTypeNegotiationChannelTest {
         @Override
         public ListMultimap<String, String> headers() {
             headerCalls++;
+            headerMapCalls++;
             return delegate.headers();
         }
 

@@ -32,8 +32,11 @@ import com.palantir.logsafe.Preconditions;
 import com.palantir.logsafe.SafeArg;
 import com.palantir.logsafe.logger.SafeLogger;
 import com.palantir.logsafe.logger.SafeLoggerFactory;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
@@ -47,7 +50,8 @@ import java.util.regex.Pattern;
  * the request is resent as it was, and the endpoint is sent bodies as they are for the life of the client. Servers
  * behind one address that disagree would otherwise make the client alternate between content types.
  *
- * <p>Bodies that fail to write as SMILE fail the attempt, and the body no longer offers SMILE when it is retried.
+ * <p>If a body cannot write a value as SMILE, the server never receives a complete request, so the request is resent
+ * as it was. The body stops offering SMILE, so later requests of that type are sent as they are.
  */
 final class RequestContentTypeNegotiationChannel implements Channel {
 
@@ -120,6 +124,16 @@ final class RequestContentTypeNegotiationChannel implements Channel {
         return false;
     }
 
+    @SuppressWarnings("ForLoopReplaceableByForEach") // performance sensitive code avoids iterator allocation
+    private static boolean offersSmile(List<String> supported) {
+        for (int i = 0; i < supported.size(); i++) {
+            if (supported.get(i).equalsIgnoreCase(SMILE)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean hasBodyHeaders(Request request) {
         return request.headerParams().containsKey(HttpHeaders.CONTENT_TYPE)
                 || request.headerParams().containsKey(HttpHeaders.CONTENT_LENGTH);
@@ -131,35 +145,34 @@ final class RequestContentTypeNegotiationChannel implements Channel {
         if (smile.isEmpty()) {
             return delegate.execute(endpoint, request);
         }
-        Request negotiated = Request.builder().from(request).body(smile.get()).build();
-        return DialogueFutures.transformAsync(delegate.execute(endpoint, negotiated), response -> {
-            if (response.code() != UNSUPPORTED_MEDIA_TYPE) {
-                return Futures.immediateFuture(response);
-            }
-            response.close();
-            if (state.negotiation.getAndSet(Negotiation.REJECTED) != Negotiation.REJECTED) {
-                log.info(
-                        "Server rejected a SMILE request body it advertised, sending this host and endpoint bodies as "
-                                + "they are from now on",
-                        SafeArg.of("serviceName", endpoint.serviceName()),
-                        SafeArg.of("endpointName", endpoint.endpointName()));
-            }
-            return delegate.execute(endpoint, request);
-        });
+        SmileAttempt attempt = new SmileAttempt(body, smile.get());
+        Request negotiated = Request.builder().from(request).body(attempt).build();
+        ListenableFuture<Response> result =
+                DialogueFutures.transformAsync(delegate.execute(endpoint, negotiated), response -> {
+                    if (response.code() != UNSUPPORTED_MEDIA_TYPE) {
+                        return Futures.immediateFuture(response);
+                    }
+                    response.close();
+                    if (state.negotiation.getAndSet(Negotiation.REJECTED) != Negotiation.REJECTED) {
+                        log.info(
+                                "Server rejected a SMILE request body it advertised, sending this host and endpoint"
+                                        + " bodies as they are from now on",
+                                SafeArg.of("serviceName", endpoint.serviceName()),
+                                SafeArg.of("endpointName", endpoint.endpointName()));
+                    }
+                    return delegate.execute(endpoint, request);
+                });
+        return DialogueFutures.catchingAllAsync(
+                result,
+                throwable -> attempt.unencodable
+                        ? delegate.execute(endpoint, request)
+                        : Futures.immediateFailedFuture(throwable));
     }
 
-    /** Returns true if any {@code Accept} field line lists SMILE without marking it not acceptable. */
-    @SuppressWarnings("ForLoopReplaceableByForEach") // performance sensitive code avoids iterator allocation
-    private static boolean advertisesSmile(List<String> acceptLines) {
-        for (int i = 0; i < acceptLines.size(); i++) {
-            if (advertisesSmile(acceptLines.get(i))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** Returns true if an {@code Accept} field line lists SMILE without marking it not acceptable. */
+    /**
+     * Returns true if an {@code Accept} field value lists SMILE without marking it not acceptable. Only the first field
+     * line is read, servers send one, and reading every line would copy all response headers.
+     */
     @VisibleForTesting
     static boolean advertisesSmile(String accept) {
         for (String mediaRange : MEDIA_RANGE_SPLITTER.split(accept)) {
@@ -189,6 +202,108 @@ final class RequestContentTypeNegotiationChannel implements Channel {
         REJECTED
     }
 
+    /**
+     * Records whether this SMILE body failed because it cannot encode its value: the body threw without the connection
+     * failing, and stopped offering SMILE.
+     */
+    private static final class SmileAttempt implements RequestBody {
+        private final RequestBody original;
+        private final RequestBody smile;
+        private volatile boolean unencodable;
+
+        SmileAttempt(RequestBody original, RequestBody smile) {
+            this.original = original;
+            this.smile = smile;
+        }
+
+        @Override
+        public void writeTo(OutputStream output) throws IOException {
+            unencodable = false;
+            FailureTrackingOutputStream tracking = new FailureTrackingOutputStream(output);
+            try {
+                smile.writeTo(tracking);
+            } catch (IOException | RuntimeException e) {
+                unencodable = !tracking.failed && !offersSmile(original.supportedContentTypes());
+                throw e;
+            }
+        }
+
+        @Override
+        public String contentType() {
+            return smile.contentType();
+        }
+
+        @Override
+        public OptionalLong contentLength() {
+            return smile.contentLength();
+        }
+
+        @Override
+        public boolean repeatable() {
+            return smile.repeatable();
+        }
+
+        @Override
+        public void close() {
+            // Closing the original body releases this one, which must stay usable until the request is resent
+        }
+
+        @Override
+        public String toString() {
+            return "SmileAttempt{" + smile + '}';
+        }
+    }
+
+    /** Records whether the connection failed, as opposed to the body writing to it. */
+    private static final class FailureTrackingOutputStream extends OutputStream {
+        private final OutputStream delegate;
+        private boolean failed;
+
+        FailureTrackingOutputStream(OutputStream delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public void write(int value) throws IOException {
+            try {
+                delegate.write(value);
+            } catch (IOException | RuntimeException e) {
+                failed = true;
+                throw e;
+            }
+        }
+
+        @Override
+        public void write(byte[] buffer, int offset, int length) throws IOException {
+            try {
+                delegate.write(buffer, offset, length);
+            } catch (IOException | RuntimeException e) {
+                failed = true;
+                throw e;
+            }
+        }
+
+        @Override
+        public void flush() throws IOException {
+            try {
+                delegate.flush();
+            } catch (IOException | RuntimeException e) {
+                failed = true;
+                throw e;
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                delegate.close();
+            } catch (IOException | RuntimeException e) {
+                failed = true;
+                throw e;
+            }
+        }
+    }
+
     /** Learns from responses to bodies sent as they are, shared by every request to the endpoint. */
     private static final class EndpointState implements FutureCallback<Response> {
         private final AtomicReference<Negotiation> negotiation = new AtomicReference<>(Negotiation.UNKNOWN);
@@ -196,7 +311,9 @@ final class RequestContentTypeNegotiationChannel implements Channel {
         @Override
         public void onSuccess(Response response) {
             if (negotiation.get() == Negotiation.UNKNOWN
-                    && advertisesSmile(response.headers().get(HttpHeaders.ACCEPT))) {
+                    && response.getFirstHeader(HttpHeaders.ACCEPT)
+                            .filter(RequestContentTypeNegotiationChannel::advertisesSmile)
+                            .isPresent()) {
                 // A rejection always wins, so a host that rejected SMILE is never sent it again
                 negotiation.compareAndSet(Negotiation.UNKNOWN, Negotiation.SMILE);
             }

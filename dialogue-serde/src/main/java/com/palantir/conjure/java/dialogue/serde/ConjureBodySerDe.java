@@ -295,8 +295,8 @@ final class ConjureBodySerDe implements BodySerDe {
                 encoding.serializer().serialize(value, output);
             } catch (JsonProcessingException e) {
                 // Some values only the default encoding can write, for example SMILE cannot write raw values or
-                // strings with unpaired surrogates. Stop offering this encoding for the type, so a retry of this
-                // failed attempt is sent in the default encoding.
+                // strings with unpaired surrogates. Stop offering this encoding for the type, so the request can be
+                // resent in the default encoding.
                 registry.markUnencodable(encoding);
                 throw e;
             }
