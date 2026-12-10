@@ -21,6 +21,7 @@ import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.google.common.annotations.VisibleForTesting;
 import com.palantir.conjure.java.api.config.service.ServiceConfiguration;
 import com.palantir.conjure.java.client.config.ClientConfiguration;
+import com.palantir.conjure.java.client.config.TlsKeyExchangeModes;
 import com.palantir.dialogue.core.DialogueChannel;
 import com.palantir.dialogue.core.DialogueDnsResolver;
 import com.palantir.dialogue.core.TargetUri;
@@ -213,6 +214,9 @@ final class ChannelCache {
         }
 
         ClientConfiguration clientConf = AugmentClientConfig.getClientConf(request.serviceConf(), request);
+        request.securityProvider()
+                .ifPresent(provider -> TlsKeyExchangeModes.checkSupported(
+                        TlsKeyExchangeModes.mode(clientConf), request.channelName(), provider));
 
         ApacheHttpClientChannels.ClientBuilder clientBuilder = ApacheHttpClientChannels.clientBuilder()
                 .clientConfiguration(clientConf)
