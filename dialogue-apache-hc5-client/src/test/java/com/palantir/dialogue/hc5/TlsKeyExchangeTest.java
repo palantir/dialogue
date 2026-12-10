@@ -73,7 +73,10 @@ final class TlsKeyExchangeTest {
     // IANA TLS Supported Groups registry values.
     private static final int X25519_ID = 0x001D;
     private static final int SECP256R1_ID = 0x0017;
+    private static final int SECP384R1_ID = 0x0018;
+    private static final int SECP256R1MLKEM768_ID = 0x11EB;
     private static final int X25519MLKEM768_ID = 0x11EC;
+    private static final int SECP384R1MLKEM1024_ID = 0x11ED;
 
     private static final int TLS_V1_3_ID = 0x0304;
 
@@ -82,7 +85,7 @@ final class TlsKeyExchangeTest {
     private static final int KEY_SHARE_EXTENSION = 51;
 
     @Test
-    void upgrade_classical_removesHybridGroup() throws IOException {
+    void upgrade_classical_setsClassicalAllowlist() throws IOException {
         assumeNamedGroupsSupported();
         SSLContext sslContext = SslSocketFactories.createSslContext(TestConfigurations.SSL_CONFIG);
         Undertow undertow = Undertow.builder()
@@ -100,7 +103,8 @@ final class TlsKeyExchangeTest {
             try (Socket plain = new Socket(InetAddress.getLoopbackAddress(), port);
                     SSLSocket upgraded = strategy.upgrade(plain, "localhost", port, null, null)) {
                 assertThat(upgraded.getSession().isValid()).isTrue();
-                assertThat(getNamedGroups(upgraded.getSSLParameters())).containsExactly("x25519", "secp256r1");
+                assertThat(getNamedGroups(upgraded.getSSLParameters()))
+                        .containsExactly("x25519", "secp384r1", "secp256r1");
             }
         } finally {
             undertow.stop();
@@ -108,11 +112,17 @@ final class TlsKeyExchangeTest {
     }
 
     @Test
-    void clientHello_preferPq_sendsHybridAndClassicalKeyShares() throws Exception {
+    void clientHello_preferPq_sendsPqBeforeClassicalWithDualKeyShares() throws Exception {
         assumeHybridGroupEnabledByDefault();
         Map<Integer, ByteBuffer> extensions = captureClientHelloExtensions(TlsKeyExchangeMode.PREFER_PQ);
         assertThat(supportedGroups(extensions.get(SUPPORTED_GROUPS_EXTENSION)))
-                .startsWith(X25519MLKEM768_ID, X25519_ID);
+                .containsExactly(
+                        X25519MLKEM768_ID,
+                        SECP384R1MLKEM1024_ID,
+                        SECP256R1MLKEM768_ID,
+                        X25519_ID,
+                        SECP384R1_ID,
+                        SECP256R1_ID);
         assertThat(keyShareGroups(extensions.get(KEY_SHARE_EXTENSION))).containsExactly(X25519MLKEM768_ID, X25519_ID);
         assertThat(supportedVersions(extensions.get(SUPPORTED_VERSIONS_EXTENSION)))
                 .contains(TLS_V1_3_ID)
@@ -120,18 +130,20 @@ final class TlsKeyExchangeTest {
     }
 
     @Test
-    void clientHello_strictPq_offersOnlyHybridGroupAndTls13() throws Exception {
+    void clientHello_strictPq_offersOnlyPqGroupsAndTls13() throws Exception {
         assumeHybridGroupEnabledByDefault();
         Map<Integer, ByteBuffer> extensions = captureClientHelloExtensions(TlsKeyExchangeMode.STRICT_PQ);
-        assertThat(supportedGroups(extensions.get(SUPPORTED_GROUPS_EXTENSION))).containsExactly(X25519MLKEM768_ID);
+        assertThat(supportedGroups(extensions.get(SUPPORTED_GROUPS_EXTENSION)))
+                .containsExactly(X25519MLKEM768_ID, SECP384R1MLKEM1024_ID, SECP256R1MLKEM768_ID);
         assertThat(keyShareGroups(extensions.get(KEY_SHARE_EXTENSION))).containsExactly(X25519MLKEM768_ID);
         assertThat(supportedVersions(extensions.get(SUPPORTED_VERSIONS_EXTENSION)))
                 .containsExactly(TLS_V1_3_ID);
     }
 
     /**
-     * The JVM's named groups (from the JDK defaults, or jdk.tls.namedGroups) may exclude the hybrid group, or order
-     * the groups differently; PREFER_PQ still offers X25519MLKEM768 then x25519, with key shares for both.
+     * The JVM's named groups (from the JDK defaults, or jdk.tls.namedGroups) may exclude the PQ groups, or order the
+     * groups differently; PREFER_PQ still applies the PQ-before-classical allowlist, with key shares for
+     * X25519MLKEM768 and x25519.
      */
     @Test
     void clientHello_preferPq_overridesJvmNamedGroups() throws Exception {
@@ -142,11 +154,17 @@ final class TlsKeyExchangeTest {
         Map<Integer, ByteBuffer> extensions =
                 captureClientHelloExtensions(jvmConfiguredFactory, TlsKeyExchangeMode.PREFER_PQ);
         assertThat(supportedGroups(extensions.get(SUPPORTED_GROUPS_EXTENSION)))
-                .containsExactly(X25519MLKEM768_ID, X25519_ID, SECP256R1_ID);
+                .containsExactly(
+                        X25519MLKEM768_ID,
+                        SECP384R1MLKEM1024_ID,
+                        SECP256R1MLKEM768_ID,
+                        X25519_ID,
+                        SECP384R1_ID,
+                        SECP256R1_ID);
         assertThat(keyShareGroups(extensions.get(KEY_SHARE_EXTENSION))).containsExactly(X25519MLKEM768_ID, X25519_ID);
     }
 
-    /** STRICT_PQ offers X25519MLKEM768 even if the JVM's named groups exclude it. */
+    /** STRICT_PQ offers only the PQ allowlist even if the JVM's named groups exclude them. */
     @Test
     void clientHello_strictPq_overridesJvmNamedGroups() throws Exception {
         assumeHybridGroupEnabledByDefault();
@@ -155,18 +173,18 @@ final class TlsKeyExchangeTest {
                 new String[] {"secp256r1", "x25519"});
         Map<Integer, ByteBuffer> extensions =
                 captureClientHelloExtensions(jvmConfiguredFactory, TlsKeyExchangeMode.STRICT_PQ);
-        assertThat(supportedGroups(extensions.get(SUPPORTED_GROUPS_EXTENSION))).containsExactly(X25519MLKEM768_ID);
+        assertThat(supportedGroups(extensions.get(SUPPORTED_GROUPS_EXTENSION)))
+                .containsExactly(X25519MLKEM768_ID, SECP384R1MLKEM1024_ID, SECP256R1MLKEM768_ID);
         assertThat(keyShareGroups(extensions.get(KEY_SHARE_EXTENSION))).containsExactly(X25519MLKEM768_ID);
     }
 
     @Test
-    void clientHello_classical_omitsHybridGroups() throws Exception {
+    void clientHello_classical_offersOnlyClassicalGroups() throws Exception {
         assumeHybridGroupEnabledByDefault();
         Map<Integer, ByteBuffer> extensions = captureClientHelloExtensions(TlsKeyExchangeMode.CLASSICAL);
         assertThat(supportedGroups(extensions.get(SUPPORTED_GROUPS_EXTENSION)))
-                .startsWith(X25519_ID, SECP256R1_ID)
-                .doesNotContain(X25519MLKEM768_ID);
-        assertThat(keyShareGroups(extensions.get(KEY_SHARE_EXTENSION))).containsExactly(X25519_ID, SECP256R1_ID);
+                .containsExactly(X25519_ID, SECP384R1_ID, SECP256R1_ID);
+        assertThat(keyShareGroups(extensions.get(KEY_SHARE_EXTENSION))).containsExactly(X25519_ID, SECP384R1_ID);
     }
 
     @ParameterizedTest
