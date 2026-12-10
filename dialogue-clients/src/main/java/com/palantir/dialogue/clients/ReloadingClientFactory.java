@@ -170,6 +170,8 @@ final class ReloadingClientFactory implements DialogueClients.ReloadingFactory {
         Optional<Boolean> deadlineEnforcement();
 
         OptionalInt concurrencyLimiterExponentialRamp();
+
+        Optional<IdleConnectionCloser> idleConnectionCloser();
     }
 
     @Override
@@ -199,11 +201,6 @@ final class ReloadingClientFactory implements DialogueClients.ReloadingFactory {
     private <T> T createNonReloading(Class<T> clazz, String channelName, ClientConfiguration clientConf) {
         Channel channel = getNonReloadingChannel(channelName, clientConf);
         return Reflection.callStaticFactoryMethod(clazz, channel, params.runtime());
-    }
-
-    @Override
-    public void closeIdleConnections(String serviceName) {
-        cache.closeIdleConnections(ChannelNames.reloading(serviceName, params));
     }
 
     @Override
@@ -453,6 +450,11 @@ final class ReloadingClientFactory implements DialogueClients.ReloadingFactory {
     @Override
     public ReloadingFactory withDeadlineEnforcement(boolean deadlineEnforcementEnabled) {
         return new ReloadingClientFactory(params.withDeadlineEnforcement(deadlineEnforcementEnabled), cache);
+    }
+
+    @Override
+    public ReloadingFactory withIdleConnectionCloser(IdleConnectionCloser closer) {
+        return new ReloadingClientFactory(params.withIdleConnectionCloser(closer), cache);
     }
 
     @Override

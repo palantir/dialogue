@@ -43,6 +43,7 @@ import org.junit.jupiter.api.Test;
 
 class CloseIdleConnectionsTest {
     private static final String SERVICE = "test-service";
+    private static final String OTHER_SERVICE = "other-service";
 
     /** The server connection that served each request, in order. */
     private final List<ServerConnection> connectionPerRequest = new CopyOnWriteArrayList<>();
@@ -70,13 +71,13 @@ class CloseIdleConnectionsTest {
         undertow.start();
         InetSocketAddress address = (InetSocketAddress)
                 Iterables.getOnlyElement(undertow.getListenerInfo()).getAddress();
+        PartialServiceConfiguration serviceConf = PartialServiceConfiguration.builder()
+                .addUris("https://localhost:" + address.getPort() + "/api")
+                .build();
         ServicesConfigBlock scb = ServicesConfigBlock.builder()
                 .defaultSecurity(TestConfigurations.SSL_CONFIG)
-                .putServices(
-                        SERVICE,
-                        PartialServiceConfiguration.builder()
-                                .addUris("https://localhost:" + address.getPort() + "/api")
-                                .build())
+                .putServices(SERVICE, serviceConf)
+                .putServices(OTHER_SERVICE, serviceConf)
                 .build();
         factory = DialogueClients.create(Refreshable.only(scb)).withUserAgent(TestConfigurations.AGENT);
     }
@@ -98,12 +99,14 @@ class CloseIdleConnectionsTest {
     }
 
     @Test
-    void close_idle_connections_closes_the_pooled_connection_of_the_service() {
-        SampleServiceBlocking client = factory.get(SampleServiceBlocking.class, SERVICE);
+    void closer_closes_the_pooled_connection_of_a_client_created_through_its_factory() {
+        IdleConnectionCloser closer = IdleConnectionCloser.create();
+        SampleServiceBlocking client =
+                factory.withIdleConnectionCloser(closer).get(SampleServiceBlocking.class, SERVICE);
         client.voidToVoid();
         ServerConnection first = connectionPerRequest.get(0);
 
-        factory.closeIdleConnections(SERVICE);
+        closer.closeIdleConnections();
 
         await().atMost(Duration.ofSeconds(10)).until(() -> closedConnections.contains(first));
         client.voidToVoid();
@@ -114,7 +117,30 @@ class CloseIdleConnectionsTest {
     }
 
     @Test
-    void close_idle_connections_does_nothing_for_an_unknown_service() {
-        assertThatCode(() -> factory.closeIdleConnections("not-a-service")).doesNotThrowAnyException();
+    void closer_does_not_close_connections_of_clients_created_through_other_factories() {
+        IdleConnectionCloser closer = IdleConnectionCloser.create();
+        SampleServiceBlocking registered =
+                factory.withIdleConnectionCloser(closer).get(SampleServiceBlocking.class, SERVICE);
+        SampleServiceBlocking other = factory.get(SampleServiceBlocking.class, OTHER_SERVICE);
+        registered.voidToVoid();
+        other.voidToVoid();
+        ServerConnection registeredConnection = connectionPerRequest.get(0);
+        ServerConnection otherConnection = connectionPerRequest.get(1);
+        assertThat(otherConnection).isNotSameAs(registeredConnection);
+
+        closer.closeIdleConnections();
+
+        await().atMost(Duration.ofSeconds(10)).until(() -> closedConnections.contains(registeredConnection));
+        other.voidToVoid();
+        assertThat(connectionPerRequest.get(2))
+                .as("the other client still reuses its pooled connection")
+                .isSameAs(otherConnection);
+        assertThat(closedConnections).doesNotContain(otherConnection);
+    }
+
+    @Test
+    void closer_without_registered_clients_does_nothing() {
+        assertThatCode(() -> IdleConnectionCloser.create().closeIdleConnections())
+                .doesNotThrowAnyException();
     }
 }

@@ -118,6 +118,7 @@ final class ChannelCache {
             ServiceConfiguration serviceConf,
             @Safe String channelName,
             Optional<OverrideHostIndex> overrideHostIndex) {
+        reloadingParams.idleConnectionCloser().ifPresent(closer -> closer.register(this, channelName));
         if (log.isWarnEnabled()) {
             long estimatedSize = channelCache.estimatedSize();
             if (estimatedSize >= MAX_CACHED_CHANNELS * 0.75) {
