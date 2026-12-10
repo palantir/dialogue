@@ -210,6 +210,21 @@ class RequestContentTypeNegotiationChannelTest {
     }
 
     @Test
+    void sendsBodiesThatAreNotJsonAsTheyAre() {
+        Request cbor = Request.builder()
+                .body(new NegotiableBody(CBOR, true, ImmutableList.of(SMILE, CBOR, JSON)))
+                .build();
+        HeaderCountingResponse advertising =
+                new HeaderCountingResponse(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
+        delegate.respond(advertising);
+        delegate.respond(new TestResponse());
+        execute(cbor);
+        execute(cbor);
+        assertThat(advertising.headerCalls).isZero();
+        assertThat(delegate.sentContentTypes).containsExactly(CBOR, CBOR);
+    }
+
+    @Test
     void doesNotNegotiateWithExplicitBodyHeaders() {
         delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
         delegate.respond(new TestResponse());

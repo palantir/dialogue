@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.MissingNode;
 import com.fasterxml.jackson.databind.util.RawValue;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
@@ -50,6 +51,7 @@ import io.undertow.Undertow;
 import io.undertow.server.HttpServerExchange;
 import io.undertow.server.handlers.BlockingHandler;
 import io.undertow.util.Headers;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
@@ -128,7 +130,7 @@ class RequestContentTypeNegotiationIntegrationTest {
 
         // The SMILE attempt failed to encode, so the type no longer offers SMILE
         assertThat(serializer.serialize(Map.of()).supportedContentTypes()).doesNotContain(SMILE);
-        // Only requests the server parsed are recorded, never the failed SMILE attempt
+        // The failed SMILE attempt never reaches the server as a complete request
         assertThat(requestContentTypes).containsExactly(JSON, JSON, JSON);
         assertThat(requestBodies)
                 .containsExactly(tree(Map.of("value", 1)), tree(Map.of("raw", 2)), tree(Map.of("value", 3)));
@@ -161,6 +163,7 @@ class RequestContentTypeNegotiationIntegrationTest {
         send(endpoint, serializer.serialize(Optional.of(Map.of("value", 1))));
         send(endpoint, serializer.serialize(Optional.of(Map.of("raw", new RawValue("2")))));
 
+        // A complete empty SMILE attempt would also reach the endpoint, as an empty optional
         assertThat(requestContentTypes).containsExactly(JSON, JSON);
         assertThat(requestBodies).containsExactly(tree(Map.of("value", 1)), tree(Map.of("raw", 2)));
     }
@@ -189,7 +192,7 @@ class RequestContentTypeNegotiationIntegrationTest {
         send(endpoint, serializer.serialize(Map.of("raw", new RawValue("2"))));
         send(endpoint, serializer.serialize(Map.of("value", 3)));
 
-        // Only requests the server parsed are recorded, the truncated SMILE attempt cannot be parsed
+        // Closing the compressor of the failed SMILE attempt does not complete it either
         assertThat(requestContentTypes).containsExactly(JSON, JSON, JSON);
         assertThat(requestBodies)
                 .containsExactly(tree(Map.of("value", 1)), tree(Map.of("raw", 2)), tree(Map.of("value", 3)));
@@ -257,18 +260,23 @@ class RequestContentTypeNegotiationIntegrationTest {
             return;
         }
         exchange.getResponseHeaders().put(Headers.ACCEPT, JSON + ", " + SMILE);
+        byte[] raw;
+        try {
+            raw = exchange.getInputStream().readAllBytes();
+        } catch (IOException e) {
+            // An aborted request never reaches the endpoint
+            return;
+        }
+        // Every complete request reaches the endpoint, even one whose body has no value, which conjure servers read
+        // as an empty optional
+        requestContentTypes.add(contentType);
         ObjectMapper mapper = SMILE.equals(contentType) ? SMILE_MAPPER : JSON_MAPPER;
         String contentEncoding = exchange.getRequestHeaders().getFirst(Headers.CONTENT_ENCODING);
         InputStream input = "gzip".equals(contentEncoding)
-                ? new GZIPInputStream(exchange.getInputStream())
-                : exchange.getInputStream();
+                ? new GZIPInputStream(new ByteArrayInputStream(raw))
+                : new ByteArrayInputStream(raw);
         JsonNode body = mapper.readTree(input);
-        if (body == null || body.isMissingNode()) {
-            // conjure servers reject a body with no value, so an empty or header-only SMILE body must not pass
-            throw new IOException("Request body has no value");
-        }
-        requestContentTypes.add(contentType);
-        requestBodies.add(body);
+        requestBodies.add(body == null ? MissingNode.getInstance() : body);
         exchange.getResponseHeaders().put(Headers.CONTENT_TYPE, JSON);
         exchange.getResponseSender().send(JSON_MAPPER.writeValueAsString(body));
     }

@@ -41,11 +41,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 /**
- * Sends request bodies to one host as SMILE instead of JSON once the host advertises that an endpoint accepts SMILE,
- * as the Conjure wire specification allows.
+ * Sends JSON request bodies to one host as SMILE once the host advertises that an endpoint accepts SMILE, as the Conjure
+ * wire specification allows.
  *
  * <p>Servers advertise the request content types an endpoint accepts with an {@code Accept} response header
- * (RFC 9110 section 12.5.1). Bodies are only sent as SMILE if they rank it ahead of their own content type. If the host
+ * (RFC 9110 section 12.5.1). Bodies in other content types are sent as they are, and JSON bodies are only sent as SMILE
+ * if they rank it ahead of JSON. If the host
  * answers a SMILE body with {@code 415 Unsupported Media Type}, which servers only send before invoking the endpoint,
  * the request is resent as it was, and the endpoint is sent bodies as they are for the life of the client. Servers
  * behind one address that disagree would otherwise make the client alternate between content types.
@@ -58,6 +59,7 @@ final class RequestContentTypeNegotiationChannel implements Channel {
     private static final SafeLogger log = SafeLoggerFactory.get(RequestContentTypeNegotiationChannel.class);
 
     private static final String DISABLED_PROPERTY = "dialogue.request-content-type-negotiation.disabled";
+    private static final String JSON = "application/json";
     private static final String SMILE = "application/x-jackson-smile";
     private static final int UNSUPPORTED_MEDIA_TYPE = 415;
     private static final ChannelState.Key<EndpointState> KEY = new ChannelState.Key<>(EndpointState.class);
@@ -96,7 +98,8 @@ final class RequestContentTypeNegotiationChannel implements Channel {
         RequestBody body = maybeBody.get();
         // Bodies must be repeatable so they can be resent if the host rejects SMILE, and explicit headers describe the
         // original body.
-        if (!prefersSmile(body.supportedContentTypes(), body.contentType())
+        if (!body.contentType().equalsIgnoreCase(JSON)
+                || !prefersSmile(body.supportedContentTypes())
                 || !body.repeatable()
                 || hasBodyHeaders(request)) {
             return delegate.execute(endpoint, request);
@@ -109,12 +112,12 @@ final class RequestContentTypeNegotiationChannel implements Channel {
         };
     }
 
-    /** Returns true if {@code supported} ranks SMILE ahead of {@code contentType}. */
+    /** Returns true if {@code supported} ranks SMILE ahead of JSON. */
     @SuppressWarnings("ForLoopReplaceableByForEach") // performance sensitive code avoids iterator allocation
-    private static boolean prefersSmile(List<String> supported, String contentType) {
+    private static boolean prefersSmile(List<String> supported) {
         for (int i = 0; i < supported.size(); i++) {
             String candidate = supported.get(i);
-            if (candidate.equalsIgnoreCase(contentType)) {
+            if (candidate.equalsIgnoreCase(JSON)) {
                 return false;
             }
             if (candidate.equalsIgnoreCase(SMILE)) {
