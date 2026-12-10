@@ -294,25 +294,30 @@ This means there is a potential for many low-bandwidth sticky channels to compet
 
 ### TLS key exchange
 
-On JDKs with [JEP 527](https://openjdk.org/jeps/527) (JDK 27+, and JDK 25 with the backport), TLS 1.3 connections can
-use the post-quantum hybrid key exchange group `X25519MLKEM768`. Each client uses one `TlsKeyExchangeMode`, fixed
-when it is built; Dialogue never falls back from one mode to another automatically.
+On JDKs with [JEP 527](https://openjdk.org/jeps/527) (JDK 27+, and JDK 25 with the backport), or when using a
+post-quantum-capable security `Provider` via `withSecurityProvider`, TLS 1.3 connections can use the post-quantum
+hybrid key exchange group `X25519MLKEM768`. Each client uses one `TlsKeyExchangeMode`, fixed when it is built;
+Dialogue never falls back from one mode to another automatically.
 
-| Mode | TLS versions | Named groups | Handshakes fail against |
+Each mode configures an explicit allowlist of TLS named groups (JSSE silently ignores named groups that the runtime or
+provider does not implement):
+
+| Mode | TLS versions | Named groups allowlist | Handshakes fail against |
 |---|---|---|---|
-| `PREFER_PQ` (default) | as configured (TLS 1.3 and 1.2) | `X25519MLKEM768` first and `x25519` second, with key shares for both, then the JVM's other groups | servers and middleboxes that cannot handle large ClientHello messages ([tldr.fail](https://tldr.fail)) |
-| `STRICT_PQ` | TLS 1.3 only | `X25519MLKEM768`, then any other hybrid post-quantum groups the JVM enables | any server without post-quantum support |
-| `CLASSICAL` | as configured | the JVM's groups, with the hybrid groups removed | servers that only accept post-quantum key exchange |
+| `PREFER_PQ` (default) | as configured (TLS 1.3 and 1.2) | post-quantum groups (`X25519MLKEM768`, `SecP384r1MLKEM1024`, `SecP256r1MLKEM768`, `MLKEM1024`, `MLKEM768`) followed by classical groups (`x25519`, `secp384r1`, `secp256r1`); sends key shares for `X25519MLKEM768` and `x25519` | servers and middleboxes that cannot handle large ClientHello messages ([tldr.fail](https://tldr.fail)) |
+| `STRICT_PQ` | TLS 1.3 only | post-quantum groups only (`X25519MLKEM768`, `SecP384r1MLKEM1024`, `SecP256r1MLKEM768`, `MLKEM1024`, `MLKEM768`) | any server without post-quantum support (including TLS 1.2-only servers) |
+| `CLASSICAL` | as configured (TLS 1.3 and 1.2) | classical groups only (`x25519`, `secp384r1`, `secp256r1`) | servers that only accept post-quantum key exchange |
 
 In `PREFER_PQ` mode, connections use post-quantum key exchange with servers that support it, and classical key
 exchange with servers that do not. Handshakes through broken middleboxes often only fail once the handshake timeout
-expires; clients that connect through such infrastructure should use `CLASSICAL`. `STRICT_PQ` requires a JDK that
-implements `X25519MLKEM768`, and building a client in that mode fails otherwise.
+expires; clients that connect through such infrastructure should use `CLASSICAL`. `STRICT_PQ` requires the active TLS
+provider (the JVM's default provider, or the `Provider` passed to `withSecurityProvider`) to implement
+`X25519MLKEM768`, and building a client in that mode fails otherwise.
 
-`PREFER_PQ` and `STRICT_PQ` set their groups on each connection, so they apply even if the JVM's named groups (the JDK
-defaults, or the `jdk.tls.namedGroups` system property) order them differently or exclude `X25519MLKEM768`; use
-`CLASSICAL` rather than `jdk.tls.namedGroups` to avoid post-quantum key exchange. JDKs without JEP 527 ignore `X25519MLKEM768`, so `PREFER_PQ`
-clients there use classical key exchange.
+All three modes set their named group allowlist on each connection, so they apply regardless of the JVM's default
+named groups or the `jdk.tls.namedGroups` system property; use `CLASSICAL` rather than `jdk.tls.namedGroups` to avoid
+post-quantum key exchange. On runtimes or providers without post-quantum support, unrecognized post-quantum groups are
+ignored, so `PREFER_PQ` clients use classical key exchange.
 
 The default is `PREFER_PQ`. A future release may tighten the default to `STRICT_PQ`, so clients that need classical key
 exchange should configure `CLASSICAL` explicitly.
@@ -335,7 +340,11 @@ services:
 
 Changing either mode in live-reloading configuration rebuilds the affected clients, so new connections use the new
 mode. Setting the mode for all services is the quickest way to move every client off a mode, for example from
-`STRICT_PQ` to `PREFER_PQ`, or from `PREFER_PQ` to `CLASSICAL`, without configuring each service.
+`STRICT_PQ` to `PREFER_PQ`, or from `PREFER_PQ` to `CLASSICAL`, without configuring each service. Note that if
+rebuilding a client fails during a live reload (for example, reloading from `PREFER_PQ` to `STRICT_PQ` on JDK 21
+without a post-quantum security provider), the refreshable logs the failure and does not apply the new configuration,
+so the client continues using its previously built channel and mode (e.g., classical key exchange) until a valid
+configuration is applied.
 
 Clients built from a `ClientConfiguration` use its mode instead, which can be set in code:
 
