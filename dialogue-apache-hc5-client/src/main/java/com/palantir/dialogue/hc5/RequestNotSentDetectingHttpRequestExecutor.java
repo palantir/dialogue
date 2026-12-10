@@ -27,10 +27,10 @@ import org.apache.hc.core5.http.io.HttpResponseInformationCallback;
 import org.apache.hc.core5.http.protocol.HttpContext;
 
 /** Reports a request that failed before any of its socket writes completed as {@link SafeRequestNotSentException}. */
-final class RequestNotSentDetectingHttpRequestExecutor extends HttpRequestExecutor {
+class RequestNotSentDetectingHttpRequestExecutor extends HttpRequestExecutor {
     static final RequestNotSentDetectingHttpRequestExecutor INSTANCE = new RequestNotSentDetectingHttpRequestExecutor();
 
-    private RequestNotSentDetectingHttpRequestExecutor() {}
+    RequestNotSentDetectingHttpRequestExecutor() {}
 
     @Override
     public ClassicHttpResponse execute(

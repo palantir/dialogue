@@ -406,6 +406,8 @@ public final class ApacheHttpClientChannels {
 
         private Optional<DialogueDnsResolver> dnsResolver = Optional.empty();
 
+        private Optional<ProxyAuthorizationProvider> proxyAuthorization = Optional.empty();
+
         private ClientBuilder() {}
 
         public ClientBuilder clientConfiguration(ClientConfiguration value) {
@@ -444,6 +446,17 @@ public final class ApacheHttpClientChannels {
             return this;
         }
 
+        /**
+         * Sends {@link ProxyAuthorizationProvider#proxyAuthorization()} on every CONNECT without waiting for a 407,
+         * and fails a CONNECT rejected with 407 with {@link ProxyConnectRefusedException}. Cannot be combined with
+         * {@link ClientConfiguration#proxyCredentials()}.
+         */
+        public ClientBuilder proxyAuthorization(ProxyAuthorizationProvider value) {
+            this.proxyAuthorization =
+                    Optional.of(Preconditions.checkNotNull(value, "ProxyAuthorizationProvider is required"));
+            return this;
+        }
+
         public CloseableClient build() {
             ClientConfiguration conf =
                     Preconditions.checkNotNull(clientConfiguration, "ClientConfiguration is required");
@@ -451,6 +464,9 @@ public final class ApacheHttpClientChannels {
             Preconditions.checkArgument(
                     !conf.fallbackToCommonNameVerification(), "fallback-to-common-name-verification is not supported");
             Preconditions.checkArgument(!conf.meshProxy().isPresent(), "Mesh proxy is not supported");
+            Preconditions.checkArgument(
+                    proxyAuthorization.isEmpty() || conf.proxyCredentials().isEmpty(),
+                    "proxyAuthorization cannot be combined with proxyCredentials");
 
             Timeout socketTimeout = getSocketTimeout(conf, name);
 
@@ -534,7 +550,9 @@ public final class ApacheHttpClientChannels {
                     .setKeepAliveStrategy(
                             new InactivityValidationAwareConnectionKeepAliveStrategy(connectionConfigResolver, name))
                     .setConnectionManager(connectionManager)
-                    .setRequestExecutor(RequestNotSentDetectingHttpRequestExecutor.INSTANCE)
+                    .setRequestExecutor(proxyAuthorization
+                            .<RequestNotSentDetectingHttpRequestExecutor>map(ProxyAuthorizingHttpRequestExecutor::new)
+                            .orElse(RequestNotSentDetectingHttpRequestExecutor.INSTANCE))
                     .setRoutePlanner(new DialogueRoutePlanner(conf.proxy()))
                     .disableAutomaticRetries()
                     // Must be disabled otherwise connections are not reused when client certificates are provided
