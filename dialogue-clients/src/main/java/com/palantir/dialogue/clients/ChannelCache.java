@@ -219,6 +219,7 @@ final class ChannelCache {
                 .clientName(request.channelName())
                 .dnsResolver(request.dnsResolver());
         request.blockingExecutor().ifPresent(clientBuilder::executor);
+        request.securityProvider().ifPresent(clientBuilder::securityProvider);
         ApacheHttpClientChannels.CloseableClient client = clientBuilder.build();
 
         ImmutableApacheCacheEntry newEntry = ImmutableApacheCacheEntry.builder()
