@@ -51,7 +51,6 @@ import java.net.Proxy;
 import java.net.Socket;
 import java.net.URI;
 import java.net.URL;
-import java.security.Provider;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -409,8 +408,6 @@ public final class ApacheHttpClientChannels {
 
         private Optional<DialogueDnsResolver> dnsResolver = Optional.empty();
 
-        private Optional<Provider> securityProvider = Optional.empty();
-
         private ClientBuilder() {}
 
         public ClientBuilder clientConfiguration(ClientConfiguration value) {
@@ -449,16 +446,6 @@ public final class ApacheHttpClientChannels {
             return this;
         }
 
-        /**
-         * Configures the security {@link Provider} used to construct {@link ClientConfiguration#sslSocketFactory()},
-         * when an unregistered provider was used. Used to validate {@link TlsKeyExchangeMode} support against the
-         * provider actually used by this client.
-         */
-        public ClientBuilder securityProvider(Provider value) {
-            this.securityProvider = Optional.of(Preconditions.checkNotNull(value, "Provider is required"));
-            return this;
-        }
-
         public CloseableClient build() {
             ClientConfiguration conf =
                     Preconditions.checkNotNull(clientConfiguration, "ClientConfiguration is required");
@@ -477,11 +464,7 @@ public final class ApacheHttpClientChannels {
             InetSocketAddress socksProxyAddress = getSocksProxyAddress(conf);
             SSLSocketFactory rawSocketFactory = conf.sslSocketFactory();
             TlsKeyExchangeMode tlsKeyExchangeMode = TlsKeyExchangeModes.mode(conf);
-            if (securityProvider.isPresent()) {
-                TlsKeyExchangeModes.checkSupported(tlsKeyExchangeMode, name, securityProvider.get());
-            } else {
-                TlsKeyExchangeModes.checkSupported(tlsKeyExchangeMode, name, rawSocketFactory);
-            }
+            TlsKeyExchangeModes.checkSupported(tlsKeyExchangeMode, name, rawSocketFactory);
             // TODO(aldexis): replace this by just relying on the provided proxy set in setDefaultConfig below
             DetachedSocketFactory simpleSocketCreator = socksProxyAddress == null
                     ? proxy -> new Socket(proxy == null ? Proxy.NO_PROXY : proxy)
