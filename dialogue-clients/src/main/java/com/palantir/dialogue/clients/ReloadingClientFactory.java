@@ -170,6 +170,8 @@ final class ReloadingClientFactory implements DialogueClients.ReloadingFactory {
         Optional<Boolean> deadlineEnforcement();
 
         OptionalInt concurrencyLimiterExponentialRamp();
+
+        Optional<IdleConnectionCloser> idleConnectionCloser();
     }
 
     @Override
@@ -448,6 +450,11 @@ final class ReloadingClientFactory implements DialogueClients.ReloadingFactory {
     @Override
     public ReloadingFactory withDeadlineEnforcement(boolean deadlineEnforcementEnabled) {
         return new ReloadingClientFactory(params.withDeadlineEnforcement(deadlineEnforcementEnabled), cache);
+    }
+
+    @Override
+    public ReloadingFactory withIdleConnectionCloser(IdleConnectionCloser closer) {
+        return new ReloadingClientFactory(params.withIdleConnectionCloser(closer), cache);
     }
 
     @Override

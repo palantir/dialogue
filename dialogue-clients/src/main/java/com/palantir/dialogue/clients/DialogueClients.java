@@ -202,6 +202,15 @@ public final class DialogueClients {
                     ClientConfigurationNonReloadingClientFactory {
 
         /**
+         * Registers the clients that the returned factory creates from service configuration with {@code closer}, so
+         * that {@link IdleConnectionCloser#closeIdleConnections()} closes their idle pooled connections. Clients
+         * created through other factories are not registered, and neither are channels created from a
+         * {@link ClientConfiguration}.
+         */
+        @Beta
+        ReloadingFactory withIdleConnectionCloser(IdleConnectionCloser closer);
+
+        /**
          * Configures the {@link DialogueDnsResolver} used by clients managed by this factory.
          * This should generally only be used for tests.
          */
