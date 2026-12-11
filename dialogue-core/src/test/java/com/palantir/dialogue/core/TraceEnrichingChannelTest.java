@@ -53,7 +53,7 @@ class TraceEnrichingChannelTest {
         Tracer.setSampler(() -> false);
         try (CloseableTracer hello = CloseableTracer.startSpan("hello")) {
             TraceEnrichingChannel channel = new TraceEnrichingChannel(delegate, ImmutableMap.of());
-            channel.execute(TestEndpoint.POST, Request.builder().build());
+            channel.execute(TestEndpoint.POST, Request.builder());
 
             verify(delegate).execute(any(), requestCaptor.capture());
             assertThat(requestCaptor.getValue().headerParams().keySet())
@@ -70,7 +70,7 @@ class TraceEnrichingChannelTest {
         assertThat(Tracer.maybeGetTraceMetadata()).isEmpty();
 
         TraceEnrichingChannel channel = new TraceEnrichingChannel(delegate, ImmutableMap.of());
-        channel.execute(TestEndpoint.POST, Request.builder().build());
+        channel.execute(TestEndpoint.POST, Request.builder());
 
         verify(delegate).execute(any(), requestCaptor.capture());
         assertThat(requestCaptor.getValue().headerParams().keySet())

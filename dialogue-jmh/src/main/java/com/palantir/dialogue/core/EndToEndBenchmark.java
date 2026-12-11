@@ -83,8 +83,11 @@ public class EndToEndBenchmark {
 
     private SampleServiceBlocking blocking;
     private SampleServiceBlocking zeroNetworkDialogue;
+    private SampleServiceBlocking unboundLoopback;
+    private SampleServiceBlocking unboundZeroNetwork;
 
     @Setup
+    @SuppressWarnings({"UnnecessaryMethodReference", "RedundantMethodReference"}) // Exercise Channel.execute below.
     public void before() {
         undertow = Undertow.builder()
                 .addHttpListener(0, "localhost", new ResponseCodeHandler(200))
@@ -133,8 +136,13 @@ public class EndToEndBenchmark {
                 .clientConfiguration(clientConf)
                 .factory(_uri -> InstantChannel.INSTANCE)
                 .buildNonLiveReloading();
-        zeroNetworkDialogue = SampleServiceBlocking.of(
-                zeroNetworkChannel, DefaultConjureRuntime.builder().build());
+        // Older clients repeatedly call Channel.execute(endpoint, request) with the same endpoint instance.
+        // Expose only Channel so the generated benchmark client uses that path.
+        Channel loopback = clients.getNonReloadingChannel("loopback", clientConf);
+        DefaultConjureRuntime runtime = DefaultConjureRuntime.builder().build();
+        unboundLoopback = SampleServiceBlocking.of(loopback::execute, runtime);
+        unboundZeroNetwork = SampleServiceBlocking.of(zeroNetworkChannel::execute, runtime);
+        zeroNetworkDialogue = SampleServiceBlocking.of(zeroNetworkChannel, runtime);
     }
 
     @TearDown
@@ -155,6 +163,18 @@ public class EndToEndBenchmark {
     @Benchmark
     public void setZeroNetworkDialogue() {
         zeroNetworkDialogue.voidToVoid();
+    }
+
+    @Threads(4)
+    @Benchmark
+    public void unboundLoopback() {
+        unboundLoopback.stringToVoid("item-0123456789");
+    }
+
+    @Threads(4)
+    @Benchmark
+    public void unboundZeroNetwork() {
+        unboundZeroNetwork.stringToVoid("item-0123456789");
     }
 
     @Threads(4)

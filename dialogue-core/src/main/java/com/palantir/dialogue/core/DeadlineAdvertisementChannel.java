@@ -33,23 +33,28 @@ import javax.annotation.Nullable;
 
 final class DeadlineAdvertisementChannel implements Channel {
 
-    private final Channel delegate;
+    // Pass one builder through deadline and trace header encoding for each attempt.
+    interface Delegate {
+        ListenableFuture<Response> execute(Endpoint endpoint, Request.Builder request);
+    }
+
+    private final Delegate delegate;
     private final Duration readTimeout;
     private final Deadlines.Enforcement enforcement;
 
-    static DeadlineAdvertisementChannel create(Channel delegate, Duration readTimeout) {
+    static DeadlineAdvertisementChannel create(Delegate delegate, Duration readTimeout) {
         return new DeadlineAdvertisementChannel(delegate, readTimeout, Enforcement.DEFER);
     }
 
     static DeadlineAdvertisementChannel create(
-            Channel delegate, Duration readTimeout, Optional<Boolean> enforceDeadlines) {
+            Delegate delegate, Duration readTimeout, Optional<Boolean> enforceDeadlines) {
         Enforcement deadlineEnforcement = enforceDeadlines
                 .map(value -> value ? Enforcement.ENFORCE : Enforcement.DISABLE)
                 .orElse(Enforcement.DEFER);
         return new DeadlineAdvertisementChannel(delegate, readTimeout, deadlineEnforcement);
     }
 
-    private DeadlineAdvertisementChannel(Channel delegate, Duration readTimeout, Deadlines.Enforcement enforcement) {
+    private DeadlineAdvertisementChannel(Delegate delegate, Duration readTimeout, Deadlines.Enforcement enforcement) {
         this.delegate = delegate;
         // a readTimeout of zero effectively means "no timeout", but we don't want to put 0 on the wire,
         // so set a very large value instead
@@ -69,14 +74,14 @@ final class DeadlineAdvertisementChannel implements Channel {
             return Futures.immediateFailedFuture(e);
         }
 
-        return DialogueFutures.transformAsync(delegate.execute(endpoint, requestBuilder.build()), response -> {
+        return DialogueFutures.transform(delegate.execute(endpoint, requestBuilder), response -> {
             DeadlineExpiredException deadlineException =
                     DeadlineExpiredReasons.maybeParseFromResponse(response, ResponseDecodingAdapter.INSTANCE);
             if (deadlineException != null) {
                 response.close();
-                return Futures.immediateFailedFuture(deadlineException);
+                throw deadlineException;
             }
-            return Futures.immediateFuture(response);
+            return response;
         });
     }
 

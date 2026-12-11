@@ -22,6 +22,7 @@ import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.github.benmanes.caffeine.cache.Ticker;
 import com.google.common.annotations.Beta;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.errorprone.annotations.CheckReturnValue;
@@ -54,18 +55,26 @@ import java.util.function.Supplier;
 public final class DialogueChannel implements Channel, EndpointChannelFactory {
     private static final SafeLogger log = SafeLoggerFactory.get(DialogueChannel.class);
     private final EndpointChannelFactory delegate;
+    private final Supplier<LoadingCache<Endpoint, EndpointChannel>> unboundEndpoints;
     private final Config cf;
     private final Supplier<Channel> stickyChannelSupplier;
 
     private DialogueChannel(Config cf, EndpointChannelFactory delegate, Supplier<Channel> stickyChannelSupplier) {
         this.cf = cf;
         this.delegate = delegate;
+        // Generated clients bind up front. Only allocate this cache for clients using Channel.execute.
+        // Weak keys compare by identity. The channel binds the endpoint, so its value must also be weak.
+        this.unboundEndpoints = Suppliers.memoize(() -> Caffeine.newBuilder()
+                .weakKeys()
+                .weakValues()
+                .maximumSize(10_000)
+                .build(delegate::endpoint));
         this.stickyChannelSupplier = stickyChannelSupplier;
     }
 
     @Override
     public ListenableFuture<Response> execute(Endpoint endpoint, Request request) {
-        return delegate.endpoint(endpoint).execute(request);
+        return unboundEndpoints.get().get(endpoint).execute(request);
     }
 
     @Override
@@ -285,10 +294,10 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
                                 .build());
                 channel = RetryOtherValidatingChannel.create(cf, channel);
                 channel = HostMetricsChannel.create(cf, channel, targetUri.uri());
-                channel =
+                TraceEnrichingChannel tracing =
                         new TraceEnrichingChannel(channel, DialogueTracing.tracingTags(cf, uriIndexForInstrumentation));
                 channel = DeadlineAdvertisementChannel.create(
-                        channel, cf.clientConf().readTimeout(), cf.deadlineEnforcement());
+                        tracing, cf.clientConf().readTimeout(), cf.deadlineEnforcement());
 
                 ChannelState channelState = state.get(targetUri);
                 Preconditions.checkNotNull(channelState, "no ChannelState exists for this TargetUri");
