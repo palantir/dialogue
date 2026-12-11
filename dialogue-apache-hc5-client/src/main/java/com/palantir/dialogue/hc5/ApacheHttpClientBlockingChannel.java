@@ -384,22 +384,17 @@ final class ApacheHttpClientBlockingChannel implements BlockingChannel {
             // Avoid attempting to close a response that has already been closed.
             if (clientSnapshot != null) {
                 try {
-                    // Check if the response has been fully drained. If not, we close the connection rather than
-                    // potentially reading massive data unnecessarily.
-                    if (hasSubstantialRemainingData(response)) {
-                        ExecRuntime runtime = HttpClientExecRuntimeAttributeInterceptor.get(context);
-                        if (runtime != null) {
-                            runtime.discardEndpoint();
-                            // Constructing the new metrics component in the unexpected case is more efficient than
-                            // creating the meter for hundreds of services which never hit this case.
-                            DialogueClientMetrics.of(
-                                            clientSnapshot.clientConfiguration().taggedMetricRegistry())
-                                    .connectionClosedPartiallyConsumedResponse(clientSnapshot.name())
-                                    .mark();
-                            // Do not call response.close which internally attempts to drain the response
-                            // because the underlying resources have already been closed.
-                            return;
-                        }
+                    // HC5 releases the endpoint at EOF. Reopening the entity stream after that can throw.
+                    ExecRuntime runtime = HttpClientExecRuntimeAttributeInterceptor.get(context);
+                    if (runtime != null && runtime.isEndpointAcquired() && hasSubstantialRemainingData(response)) {
+                        runtime.discardEndpoint();
+                        // Create the meter only for clients that actually discard a connection.
+                        DialogueClientMetrics.of(
+                                        clientSnapshot.clientConfiguration().taggedMetricRegistry())
+                                .connectionClosedPartiallyConsumedResponse(clientSnapshot.name())
+                                .mark();
+                        // Closing the response would attempt to drain the discarded connection.
+                        return;
                     }
                     response.close();
                 } catch (IOException | RuntimeException e) {

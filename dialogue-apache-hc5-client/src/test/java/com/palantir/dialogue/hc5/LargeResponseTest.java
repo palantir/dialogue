@@ -37,6 +37,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Base64;
@@ -148,6 +149,46 @@ public final class LargeResponseTest {
                     assertThat(closedConns.getCount())
                             .as("Small responses below the threshold should not trigger closure")
                             .isZero();
+                }
+            }
+        } finally {
+            server.stop();
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("responseTestArguments")
+    public void consumed_response_reuses_connection(CloseType closeType, TransferEncoding encoding) throws Exception {
+        byte[] payload = "complete".getBytes(StandardCharsets.UTF_8);
+        Undertow server = startServer(new BlockingHandler(exchange -> {
+            encoding.apply(exchange, payload.length);
+            exchange.getResponseHeaders()
+                    .put(
+                            HttpString.tryFromString("ClientPort"),
+                            Integer.toString(exchange.getSourceAddress().getPort()));
+            OutputStream output = exchange.getOutputStream();
+            output.write(payload[0]);
+            output.flush(); // Commit the headers before Undertow can infer a content length.
+            output.write(payload, 1, payload.length - 1);
+        }));
+        try {
+            String uri = "https://localhost:" + getPort(server);
+            try (ApacheHttpClientChannels.CloseableClient client =
+                    ApacheHttpClientChannels.createCloseableHttpClient(TestConfigurations.create(uri), "client")) {
+                Channel channel = ApacheHttpClientChannels.createSingleUri(uri, client);
+                Request request = Request.builder().build();
+                String firstPort;
+                try (Response response =
+                        channel.execute(TestEndpoint.POST, request).get()) {
+                    firstPort = response.getFirstHeader("ClientPort").orElseThrow();
+                    InputStream body = response.body();
+                    assertThat(body.readAllBytes()).containsExactly(payload);
+                    closeType.close(body, response);
+                }
+                try (Response response =
+                        channel.execute(TestEndpoint.POST, request).get()) {
+                    assertThat(response.getFirstHeader("ClientPort")).contains(firstPort);
+                    assertThat(response.body().readAllBytes()).containsExactly(payload);
                 }
             }
         } finally {
