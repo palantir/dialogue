@@ -80,17 +80,17 @@ com.palantir.tracing:tracing:6.44.0 (3 constraints: b62462fd)
 
 com.palantir.tracing:tracing-api:6.44.0 (2 constraints: 1512f718)
 
-com.palantir.tritium:tritium-api:0.146.0 (2 constraints: 971fbcf4)
+com.palantir.tritium:tritium-api:0.147.0 (2 constraints: 991ff1f4)
 
-com.palantir.tritium:tritium-caffeine:0.146.0 (1 constraints: 6d05aa40)
+com.palantir.tritium:tritium-caffeine:0.147.0 (1 constraints: 6e05ad40)
 
-com.palantir.tritium:tritium-core:0.146.0 (1 constraints: 7310b9b2)
+com.palantir.tritium:tritium-core:0.147.0 (1 constraints: 7410bcb2)
 
-com.palantir.tritium:tritium-ids:0.146.0 (1 constraints: fe0f9aa6)
+com.palantir.tritium:tritium-ids:0.147.0 (1 constraints: fe0f9aa6)
 
-com.palantir.tritium:tritium-metrics:0.146.0 (3 constraints: 9c24a40b)
+com.palantir.tritium:tritium-metrics:0.147.0 (3 constraints: 9e24050c)
 
-com.palantir.tritium:tritium-registry:0.146.0 (6 constraints: 9c685468)
+com.palantir.tritium:tritium-registry:0.147.0 (6 constraints: 9f68a069)
 
 com.squareup:javapoet:1.13.0 (1 constraints: f50b65f7)
 
