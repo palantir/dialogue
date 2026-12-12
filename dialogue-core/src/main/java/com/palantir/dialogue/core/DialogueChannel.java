@@ -289,14 +289,17 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
                                 .build());
                 ChannelState channelState = state.get(targetUri);
                 Preconditions.checkNotNull(channelState, "no ChannelState exists for this TargetUri");
+                // Recheck the remaining deadline before each wire request, including a JSON resend.
+                channel = DeadlineAdvertisementChannel.create(
+                        channel, cf.clientConf().readTimeout(), cf.deadlineEnforcement());
                 // Below the host's metrics and limits, a request resent in its original content type counts once.
                 channel = RequestContentTypeNegotiationChannel.create(channel, channelState, smileRejected);
                 channel = RetryOtherValidatingChannel.create(cf, channel);
                 channel = HostMetricsChannel.create(cf, channel, targetUri.uri());
                 channel =
                         new TraceEnrichingChannel(channel, DialogueTracing.tracingTags(cf, uriIndexForInstrumentation));
-                channel = DeadlineAdvertisementChannel.create(
-                        channel, cf.clientConf().readTimeout(), cf.deadlineEnforcement());
+                // Record the server's status before converting a deadline response into an exception.
+                channel = DeadlineAdvertisementChannel.decodeResponses(channel);
 
                 LimitedChannel limitedChannel;
                 if (cf.isConcurrencyLimitingEnabled()) {

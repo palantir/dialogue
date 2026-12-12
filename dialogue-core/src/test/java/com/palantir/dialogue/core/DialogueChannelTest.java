@@ -44,6 +44,8 @@ import com.palantir.conjure.java.client.config.ClientConfiguration;
 import com.palantir.conjure.java.client.config.ClientConfigurations;
 import com.palantir.conjure.java.client.config.NodeSelectionStrategy;
 import com.palantir.conjure.java.dialogue.serde.DefaultConjureRuntime;
+import com.palantir.deadlines.DeadlineExpiredException;
+import com.palantir.deadlines.Deadlines;
 import com.palantir.dialogue.Channel;
 import com.palantir.dialogue.Endpoint;
 import com.palantir.dialogue.EndpointChannel;
@@ -63,6 +65,7 @@ import com.palantir.logsafe.exceptions.SafeNullPointerException;
 import com.palantir.logsafe.exceptions.SafeRuntimeException;
 import com.palantir.refreshable.Refreshable;
 import com.palantir.refreshable.SettableRefreshable;
+import com.palantir.tracing.CloseableTracer;
 import com.palantir.tracing.TestTracing;
 import com.palantir.tritium.metrics.registry.DefaultTaggedMetricRegistry;
 import com.palantir.tritium.metrics.registry.TaggedMetricRegistry;
@@ -865,6 +868,47 @@ public final class DialogueChannelTest {
             assertThat(decompressed.readAllBytes())
                     .asString(StandardCharsets.UTF_8)
                     .isEqualTo("application/x-jackson-smile");
+        }
+    }
+
+    @Test
+    void expired_deadline_prevents_json_resend_after_415() throws Exception {
+        String json = "application/json";
+        String smile = "application/x-jackson-smile";
+        List<String> attempts = new ArrayList<>();
+        SettableFuture<Response> rejection = SettableFuture.create();
+        channel = DialogueChannel.builder()
+                .channelName("my-channel")
+                .clientConfiguration(ClientConfiguration.builder()
+                        .from(stubConfig)
+                        .maxNumRetries(0)
+                        .build())
+                .deadlineEnforcement(Optional.of(true))
+                .factory(_args -> (_endpoint, req) -> {
+                    String type = req.body().orElseThrow().contentType();
+                    attempts.add(type);
+                    return smile.equals(type)
+                            ? rejection
+                            : Futures.immediateFuture(
+                                    new TestResponse().code(200).withHeader("Accept", smile));
+                })
+                .build();
+        Request post = Request.builder().body(new NegotiableBody(json)).build();
+        Futures.getUnchecked(channel.execute(endpoint, post));
+        try (CloseableTracer ignored = CloseableTracer.startSpan("test")) {
+            Request inbound =
+                    Request.builder().putHeaderParams("Expect-Within", "0.25").build();
+            Deadlines.parseFromRequest(
+                    Optional.empty(),
+                    inbound,
+                    (req, name) -> req.headerParams().get(name).stream().findFirst(),
+                    Deadlines.Enforcement.ENFORCE);
+            ListenableFuture<Response> result = channel.execute(endpoint, post);
+            assertThat(attempts).containsExactly(json, smile);
+            Thread.sleep(500);
+            rejection.set(new TestResponse().code(415));
+            assertThat(attempts).containsExactly(json, smile);
+            assertThatThrownBy(result::get).hasCauseInstanceOf(DeadlineExpiredException.class);
         }
     }
 
