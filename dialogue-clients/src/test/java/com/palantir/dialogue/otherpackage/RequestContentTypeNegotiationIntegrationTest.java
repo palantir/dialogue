@@ -17,6 +17,13 @@
 package com.palantir.dialogue.otherpackage;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -54,12 +61,14 @@ import io.undertow.util.Headers;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
@@ -134,6 +143,36 @@ class RequestContentTypeNegotiationIntegrationTest {
         assertThat(requestContentTypes).containsExactly(JSON, JSON, JSON);
         assertThat(requestBodies)
                 .containsExactly(tree(Map.of("value", 1)), tree(Map.of("raw", 2)), tree(Map.of("value", 3)));
+    }
+
+    @Test
+    void failed_smile_write_cannot_complete_a_fixed_length_request_before_the_json_resend() throws IOException {
+        EndpointChannel endpoint = endpoint(startServer(_contentType -> true), TestEndpoint.POST);
+        Serializer<Integer> serializer =
+                DefaultConjureRuntime.builder().build().bodySerDe().serializer(new TypeMarker<>() {});
+        send(endpoint, serializer.serialize(1));
+
+        RequestBody json = spy(serializer.serialize(2));
+        RequestBody smile = mock(RequestBody.class);
+        doReturn(Optional.of(smile)).when(json).withContentType(SMILE);
+        when(smile.contentType()).thenReturn(SMILE);
+        when(smile.repeatable()).thenReturn(true);
+        byte[] encoded = SMILE_MAPPER.writeValueAsBytes(2);
+        when(smile.contentLength()).thenReturn(OptionalLong.of(encoded.length));
+        doAnswer(invocation -> {
+                    OutputStream output = invocation.getArgument(0);
+                    output.write(encoded);
+                    output.flush();
+                    doReturn(List.of(JSON)).when(json).supportedContentTypes();
+                    throw new IOException("Failed after writing the last byte");
+                })
+                .when(smile)
+                .writeTo(any());
+
+        send(endpoint, json);
+        verify(smile).writeTo(any());
+        assertThat(requestContentTypes).containsExactly(JSON, JSON);
+        assertThat(requestBodies).containsExactly(tree(1), tree(2));
     }
 
     @Test

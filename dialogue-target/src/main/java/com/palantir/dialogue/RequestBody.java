@@ -56,6 +56,10 @@ public interface RequestBody extends Closeable {
      *
      * <p>The returned body is valid until this body is closed, and closing this body releases both. Writing it leaves
      * this body writable, so a caller can still send this body if the server rejects the returned one.
+     *
+     * <p>If the requested encoding cannot represent the value, the writer can remove that encoding from this
+     * body's {@link #supportedContentTypes()} before throwing. This allows the channel to retry the original
+     * body after aborting the failed write. A transport failure does not indicate an unsupported encoding.
      */
     default Optional<RequestBody> withContentType(String contentType) {
         return Optional.empty();

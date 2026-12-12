@@ -29,6 +29,15 @@ Dialogue works best with Conjure-generated client bindings, i.e. for a given Con
 `FooServiceBlocking` and `FooServiceAsync`. See the [conjure-java generated client bindings][] section below for more
 details.
 
+### Request encoding
+
+Dialogue starts with JSON. If an endpoint advertises `application/x-jackson-smile` in an `Accept` response header,
+Dialogue can send subsequent repeatable JSON bodies as SMILE when the serializer prefers it.
+If the server rejects SMILE with HTTP 415, Dialogue resends the request once as JSON and keeps using JSON for that
+base URI and endpoint for the life of the channel, even after DNS changes.
+
+Set `-Ddialogue.request-content-type-negotiation.disabled=true` before creating channels to disable negotiation.
+
 ### Production usage
 
 Your server framework should provide an abstraction to create clients that handle uri live-reloading and reuse connection pools. For example, in Witchcraft, you can create a `FooServiceBlocking` like so:

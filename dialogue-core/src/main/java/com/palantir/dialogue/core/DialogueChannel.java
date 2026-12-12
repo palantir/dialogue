@@ -227,6 +227,9 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
             LimitedChannel nodeSelectionChannel =
                     new SupplierChannel(cf.uris().map(new Function<List<TargetUri>, LimitedChannel>() {
                         private final Map<TargetUri, ChannelState> state = new ConcurrentHashMap<>();
+                        // Shared by every address of a base URI and kept when its addresses change. Base URIs come
+                        // from the client configuration, so there are only a few.
+                        private final Map<String, ChannelState> baseUriState = new ConcurrentHashMap<>();
 
                         @Override
                         public LimitedChannel apply(List<TargetUri> targetUris) {
@@ -234,6 +237,8 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
                             // for uris we don't know about yet
                             state.keySet().retainAll(targetUris);
                             targetUris.forEach(uri -> state.computeIfAbsent(uri, _uri -> new ChannelState()));
+                            targetUris.forEach(
+                                    uri -> baseUriState.computeIfAbsent(uri.uri(), _uri -> new ChannelState()));
 
                             reloadMeter.mark();
                             log.debug(
@@ -244,8 +249,11 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
                                     SafeArg.of("numUris", cf.clientConf().uris().size()),
                                     UnsafeArg.of("targets", targetUris),
                                     SafeArg.of("numTargets", targetUris.size()));
-                            ImmutableList<LimitedChannel> targetChannels =
-                                    createHostChannels(cf, targetUris, Collections.unmodifiableMap(state));
+                            ImmutableList<LimitedChannel> targetChannels = createHostChannels(
+                                    cf,
+                                    targetUris,
+                                    Collections.unmodifiableMap(state),
+                                    Collections.unmodifiableMap(baseUriState));
                             return NodeSelectionStrategyChannel.create(cf, targetChannels);
                         }
                     }));
@@ -269,7 +277,10 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
         }
 
         private static ImmutableList<LimitedChannel> createHostChannels(
-                Config cf, List<TargetUri> targetUris, Map<TargetUri, ChannelState> state) {
+                Config cf,
+                List<TargetUri> targetUris,
+                Map<TargetUri, ChannelState> state,
+                Map<String, ChannelState> baseUriState) {
             ImmutableList.Builder<LimitedChannel> perUriChannels = ImmutableList.builder();
             for (int uriIndex = 0; uriIndex < targetUris.size(); uriIndex++) {
                 final int uriIndexForInstrumentation =
@@ -284,7 +295,11 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
                 ChannelState channelState = state.get(targetUri);
                 Preconditions.checkNotNull(channelState, "no ChannelState exists for this TargetUri");
                 // Below the host's metrics and limits, a request resent in its original content type counts once.
-                channel = RequestContentTypeNegotiationChannel.create(channel, channelState);
+                channel = RequestContentTypeNegotiationChannel.create(
+                        channel,
+                        channelState,
+                        Preconditions.checkNotNull(
+                                baseUriState.get(targetUri.uri()), "no ChannelState exists for this base URI"));
                 channel = RetryOtherValidatingChannel.create(cf, channel);
                 channel = HostMetricsChannel.create(cf, channel, targetUri.uri());
                 channel =

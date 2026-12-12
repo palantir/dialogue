@@ -37,7 +37,8 @@ import java.io.OutputStream;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -46,10 +47,10 @@ import java.util.regex.Pattern;
  *
  * <p>Servers advertise the request content types an endpoint accepts with an {@code Accept} response header
  * (RFC 9110 section 12.5.1). Bodies in other content types are sent as they are, and JSON bodies are only sent as SMILE
- * if they rank it ahead of JSON. If the host
- * answers a SMILE body with {@code 415 Unsupported Media Type}, which servers only send before invoking the endpoint,
- * the request is resent as it was, and the endpoint is sent bodies as they are for the life of the client. Servers
- * behind one address that disagree would otherwise make the client alternate between content types.
+ * if they rank it ahead of JSON. A {@code 415 Unsupported Media Type} response to SMILE means the server rejected
+ * the body before invoking the endpoint, so the request is resent as it was. The endpoint is then sent bodies as they
+ * are at every address of that base URI for the life of the client, even ones that advertise SMILE, so servers that
+ * disagree cannot make the client alternate between content types.
  *
  * <p>If a body cannot write a value as SMILE, the server never receives a complete request, so the request is resent
  * as it was. The body stops offering SMILE, so later requests of that type are sent as they are.
@@ -63,30 +64,38 @@ final class RequestContentTypeNegotiationChannel implements Channel {
     private static final String SMILE = "application/x-jackson-smile";
     private static final int UNSUPPORTED_MEDIA_TYPE = 415;
     private static final ChannelState.Key<EndpointState> KEY = new ChannelState.Key<>(EndpointState.class);
+    private static final ChannelState.Key<AtomicBoolean> REJECTED = new ChannelState.Key<>(AtomicBoolean.class);
 
     private static final Splitter MEDIA_RANGE_SPLITTER =
             Splitter.on(',').trimResults().omitEmptyStrings();
-    private static final Splitter PARAMETER_SPLITTER = Splitter.on(';').trimResults();
-    /** RFC 9110 section 12.4.2 weights allow up to three decimal places, more zeros are still zero. */
-    private static final Pattern ZERO_WEIGHT = Pattern.compile("[qQ]=0(\\.0*)?");
+    /** RFC 9110 section 12.4.2 allows up to three decimal places. */
+    private static final Pattern WEIGHT = Pattern.compile("[qQ]=(1(?:\\.0{0,3})?|0\\.[0-9]{1,3})");
 
     private final Channel delegate;
-    private final EndpointChannelState endpoints;
+    private final EndpointChannelState addressEndpoints;
+    private final EndpointChannelState baseUriEndpoints;
 
-    private RequestContentTypeNegotiationChannel(Channel delegate, EndpointChannelState endpoints) {
+    private RequestContentTypeNegotiationChannel(
+            Channel delegate, EndpointChannelState addressEndpoints, EndpointChannelState baseUriEndpoints) {
         this.delegate = Preconditions.checkNotNull(delegate, "Channel is required");
-        this.endpoints = endpoints;
+        this.addressEndpoints = addressEndpoints;
+        this.baseUriEndpoints = baseUriEndpoints;
     }
 
-    static Channel create(Channel delegate, ChannelState hostState) {
-        return create(delegate, hostState, Boolean.getBoolean(DISABLED_PROPERTY));
+    /**
+     * Learns what {@code addressState}'s address advertises, and records rejections in {@code baseUriState}, which every
+     * address of the base URI shares.
+     */
+    static Channel create(Channel delegate, ChannelState addressState, ChannelState baseUriState) {
+        return create(delegate, addressState, baseUriState, Boolean.getBoolean(DISABLED_PROPERTY));
     }
 
     @VisibleForTesting
-    static Channel create(Channel delegate, ChannelState hostState, boolean disabled) {
+    static Channel create(Channel delegate, ChannelState addressState, ChannelState baseUriState, boolean disabled) {
         return disabled
                 ? delegate
-                : new RequestContentTypeNegotiationChannel(delegate, EndpointChannelState.of(hostState));
+                : new RequestContentTypeNegotiationChannel(
+                        delegate, EndpointChannelState.of(addressState), EndpointChannelState.of(baseUriState));
     }
 
     @Override
@@ -104,12 +113,12 @@ final class RequestContentTypeNegotiationChannel implements Channel {
                 || hasBodyHeaders(request)) {
             return delegate.execute(endpoint, request);
         }
-        EndpointState state = endpoints.get(endpoint).getState(KEY, EndpointState::new);
-        return switch (state.negotiation.get()) {
-            case UNKNOWN -> DialogueFutures.addDirectCallback(delegate.execute(endpoint, request), state);
-            case SMILE -> executeSmile(endpoint, request, body, state);
-            case REJECTED -> delegate.execute(endpoint, request);
-        };
+        EndpointState state = addressEndpoints.get(endpoint).getState(KEY, EndpointState::new);
+        if (!state.advertised) {
+            return DialogueFutures.addDirectCallback(delegate.execute(endpoint, request), state);
+        }
+        AtomicBoolean rejected = baseUriEndpoints.get(endpoint).getState(REJECTED, AtomicBoolean::new);
+        return rejected.get() ? delegate.execute(endpoint, request) : executeSmile(endpoint, request, body, rejected);
     }
 
     /** Returns true if {@code supported} ranks SMILE ahead of JSON. */
@@ -143,7 +152,7 @@ final class RequestContentTypeNegotiationChannel implements Channel {
     }
 
     private ListenableFuture<Response> executeSmile(
-            Endpoint endpoint, Request request, RequestBody body, EndpointState state) {
+            Endpoint endpoint, Request request, RequestBody body, AtomicBoolean rejected) {
         Optional<RequestBody> smile = body.withContentType(SMILE);
         if (smile.isEmpty()) {
             return delegate.execute(endpoint, request);
@@ -156,10 +165,9 @@ final class RequestContentTypeNegotiationChannel implements Channel {
                         return Futures.immediateFuture(response);
                     }
                     response.close();
-                    if (state.negotiation.getAndSet(Negotiation.REJECTED) != Negotiation.REJECTED) {
+                    if (!rejected.getAndSet(true)) {
                         log.info(
-                                "Server rejected a SMILE request body it advertised, sending this host and endpoint"
-                                        + " bodies as they are from now on",
+                                "Server rejected a SMILE request body, using JSON for this base URI and endpoint",
                                 SafeArg.of("serviceName", endpoint.serviceName()),
                                 SafeArg.of("endpointName", endpoint.endpointName()));
                     }
@@ -173,20 +181,25 @@ final class RequestContentTypeNegotiationChannel implements Channel {
     }
 
     /**
-     * Returns true if an {@code Accept} field value lists SMILE without marking it not acceptable. Only the first field
-     * line is read, servers send one, and reading every line would copy all response headers.
+     * Returns true if an {@code Accept} field value lists the unparameterized SMILE format we send, with an optional
+     * positive weight. Field values with quoted strings are ignored because commas inside them do not separate media
+     * ranges. Only the first field line is read, servers send one, and reading every line would copy all response
+     * headers.
      */
     @VisibleForTesting
     static boolean advertisesSmile(String accept) {
+        if (accept.indexOf('"') >= 0) {
+            return false;
+        }
         for (String mediaRange : MEDIA_RANGE_SPLITTER.split(accept)) {
-            List<String> parts = PARAMETER_SPLITTER.splitToList(mediaRange);
-            if (parts.get(0).equalsIgnoreCase(SMILE)) {
-                for (int i = 1; i < parts.size(); i++) {
-                    if (ZERO_WEIGHT.matcher(parts.get(i)).matches()) {
-                        return false;
-                    }
-                }
+            if (mediaRange.equalsIgnoreCase(SMILE)) {
                 return true;
+            }
+            int separator = mediaRange.indexOf(';');
+            if (separator >= 0 && mediaRange.substring(0, separator).trim().equalsIgnoreCase(SMILE)) {
+                Matcher weight =
+                        WEIGHT.matcher(mediaRange.substring(separator + 1).trim());
+                return weight.matches() && Double.parseDouble(weight.group(1)) > 0;
             }
         }
         return false;
@@ -195,14 +208,6 @@ final class RequestContentTypeNegotiationChannel implements Channel {
     @Override
     public String toString() {
         return "RequestContentTypeNegotiationChannel{" + delegate + '}';
-    }
-
-    private enum Negotiation {
-        /** Bodies are sent as they are until a response advertises SMILE. */
-        UNKNOWN,
-        SMILE,
-        /** The host rejected SMILE, bodies are sent as they are for the life of the client. */
-        REJECTED
     }
 
     /**
@@ -238,7 +243,9 @@ final class RequestContentTypeNegotiationChannel implements Channel {
 
         @Override
         public OptionalLong contentLength() {
-            return smile.contentLength();
+            // A fixed-length request completes as soon as the server reads the last byte, even if writeTo then
+            // fails. Leave completion to the transport so it can abort the request before we resend as JSON.
+            return OptionalLong.empty();
         }
 
         @Override
@@ -257,7 +264,10 @@ final class RequestContentTypeNegotiationChannel implements Channel {
         }
     }
 
-    /** Records whether the connection failed, as opposed to the body writing to it. */
+    /**
+     * Records failures of the underlying stream. Inherit the no-op {@link OutputStream#close()} so a serializer
+     * closing its stream cannot complete the request.
+     */
     private static final class FailureTrackingOutputStream extends OutputStream {
         private final OutputStream delegate;
         private boolean failed;
@@ -295,30 +305,19 @@ final class RequestContentTypeNegotiationChannel implements Channel {
                 throw e;
             }
         }
-
-        @Override
-        public void close() throws IOException {
-            try {
-                delegate.close();
-            } catch (IOException | RuntimeException e) {
-                failed = true;
-                throw e;
-            }
-        }
     }
 
     /** Learns from responses to bodies sent as they are, shared by every request to the endpoint. */
     private static final class EndpointState implements FutureCallback<Response> {
-        private final AtomicReference<Negotiation> negotiation = new AtomicReference<>(Negotiation.UNKNOWN);
+        private volatile boolean advertised;
 
         @Override
         public void onSuccess(Response response) {
-            if (negotiation.get() == Negotiation.UNKNOWN
+            if (!advertised
                     && response.getFirstHeader(HttpHeaders.ACCEPT)
                             .filter(RequestContentTypeNegotiationChannel::advertisesSmile)
                             .isPresent()) {
-                // A rejection always wins, so a host that rejected SMILE is never sent it again
-                negotiation.compareAndSet(Negotiation.UNKNOWN, Negotiation.SMILE);
+                advertised = true;
             }
         }
 

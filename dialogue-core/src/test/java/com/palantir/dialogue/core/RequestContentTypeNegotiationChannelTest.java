@@ -59,7 +59,8 @@ class RequestContentTypeNegotiationChannelTest {
     private boolean smileCannotEncode;
     private final RecordingChannel delegate = new RecordingChannel();
     private final ChannelState hostState = new ChannelState();
-    private final Channel channel = RequestContentTypeNegotiationChannel.create(delegate, hostState);
+    private final ChannelState baseUriState = new ChannelState();
+    private final Channel channel = RequestContentTypeNegotiationChannel.create(delegate, hostState, baseUriState);
 
     @Test
     void sendsBodiesAsTheyAreUntilServerAdvertisesSmile() {
@@ -253,7 +254,8 @@ class RequestContentTypeNegotiationChannelTest {
     @Test
     void hostsAndEndpointsLearnIndependently() {
         RecordingChannel otherHost = new RecordingChannel();
-        Channel otherHostChannel = RequestContentTypeNegotiationChannel.create(otherHost, new ChannelState());
+        Channel otherHostChannel =
+                RequestContentTypeNegotiationChannel.create(otherHost, new ChannelState(), new ChannelState());
         delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
         delegate.respond(new TestResponse());
         delegate.respond(new TestResponse());
@@ -268,20 +270,45 @@ class RequestContentTypeNegotiationChannelTest {
     }
 
     @Test
+    void rejectionOverridesAnotherAddressButDoesNotAffectOtherBaseUrisOrEndpoints() {
+        Channel anotherAddress =
+                RequestContentTypeNegotiationChannel.create(delegate, new ChannelState(), baseUriState);
+        Channel anotherBase =
+                RequestContentTypeNegotiationChannel.create(delegate, new ChannelState(), new ChannelState());
+        for (Channel target : List.of(channel, anotherAddress, anotherBase)) {
+            delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
+            Futures.getUnchecked(target.execute(TestEndpoint.POST, request()));
+        }
+        delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
+        Futures.getUnchecked(channel.execute(TestEndpoint.PUT, request()));
+
+        delegate.respond(unsupportedMediaType());
+        delegate.respond(new TestResponse());
+        execute(request());
+        delegate.respond(new TestResponse());
+        Futures.getUnchecked(anotherAddress.execute(TestEndpoint.POST, request()));
+        delegate.respond(new TestResponse());
+        Futures.getUnchecked(anotherBase.execute(TestEndpoint.POST, request()));
+        delegate.respond(new TestResponse());
+        Futures.getUnchecked(channel.execute(TestEndpoint.PUT, request()));
+        assertThat(delegate.sentContentTypes).containsExactly(JSON, JSON, JSON, JSON, SMILE, JSON, JSON, SMILE, SMILE);
+    }
+
+    @Test
     void learnedStateSurvivesRebuildingTheHostChannel() {
         delegate.respond(new TestResponse().withHeader(HttpHeaders.ACCEPT, SMILE));
         delegate.respond(new TestResponse());
         execute(request());
-        Futures.getUnchecked(
-                RequestContentTypeNegotiationChannel.create(delegate, hostState).execute(TestEndpoint.POST, request()));
+        Futures.getUnchecked(RequestContentTypeNegotiationChannel.create(delegate, hostState, baseUriState)
+                .execute(TestEndpoint.POST, request()));
         assertThat(delegate.sentContentTypes).containsExactly(JSON, SMILE);
     }
 
     @Test
     void canBeDisabled() {
-        assertThat(RequestContentTypeNegotiationChannel.create(delegate, new ChannelState(), true))
+        assertThat(RequestContentTypeNegotiationChannel.create(delegate, hostState, baseUriState, true))
                 .isSameAs(delegate);
-        assertThat(RequestContentTypeNegotiationChannel.create(delegate, new ChannelState(), false))
+        assertThat(RequestContentTypeNegotiationChannel.create(delegate, hostState, baseUriState, false))
                 .isNotSameAs(delegate);
     }
 
@@ -294,6 +321,14 @@ class RequestContentTypeNegotiationChannelTest {
         assertThat(RequestContentTypeNegotiationChannel.advertisesSmile(SMILE + ";q=0.001"))
                 .isTrue();
         assertThat(RequestContentTypeNegotiationChannel.advertisesSmile(SMILE + "; Q=0.0000"))
+                .isFalse();
+        assertThat(RequestContentTypeNegotiationChannel.advertisesSmile(JSON + ";note=\"foo, " + SMILE + ", bar\""))
+                .isFalse();
+        assertThat(RequestContentTypeNegotiationChannel.advertisesSmile(SMILE + ";q=bogus"))
+                .isFalse();
+        assertThat(RequestContentTypeNegotiationChannel.advertisesSmile(SMILE + ";q = 0"))
+                .isFalse();
+        assertThat(RequestContentTypeNegotiationChannel.advertisesSmile(SMILE + ";version=2"))
                 .isFalse();
         assertThat(RequestContentTypeNegotiationChannel.advertisesSmile("*/*, application/*, " + JSON))
                 .isFalse();

@@ -71,6 +71,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
@@ -865,6 +866,43 @@ public final class DialogueChannelTest {
                     .asString(StandardCharsets.UTF_8)
                     .isEqualTo("application/x-jackson-smile");
         }
+    }
+
+    @Test
+    public void smile_rejection_survives_dns_changes_but_advertisements_do_not() throws IOException {
+        String uri = "http://example.com/api";
+        TargetUri first = TargetUri.of(uri, InetAddress.getByName("192.0.2.1"));
+        TargetUri second = TargetUri.of(uri, InetAddress.getByName("192.0.2.2"));
+        SettableRefreshable<List<TargetUri>> targets = Refreshable.create(ImmutableList.of(first));
+        List<String> sent = new ArrayList<>();
+        String json = "application/json";
+        String smile = "application/x-jackson-smile";
+        channel = DialogueChannel.builder()
+                .channelName("my-channel")
+                .clientConfiguration(ClientConfiguration.builder()
+                        .from(stubConfig)
+                        .uris(ImmutableList.of(uri))
+                        .build())
+                .uris(targets)
+                .factory(_args -> (_endpoint, req) -> {
+                    String type = req.body().orElseThrow().contentType();
+                    sent.add(type);
+                    return Futures.immediateFuture(new TestResponse()
+                            .code(smile.equals(type) ? 415 : 200)
+                            .withHeader("Accept", smile));
+                })
+                .build();
+        Request post = Request.builder().body(new NegotiableBody(json)).build();
+        Futures.getUnchecked(channel.execute(endpoint, post));
+        targets.update(ImmutableList.of(second));
+        Futures.getUnchecked(channel.execute(endpoint, post));
+        Futures.getUnchecked(channel.execute(endpoint, post));
+        assertThat(sent).containsExactly(json, json, smile, json);
+
+        targets.update(ImmutableList.of(first));
+        Futures.getUnchecked(channel.execute(endpoint, post));
+        Futures.getUnchecked(channel.execute(endpoint, post));
+        assertThat(sent).containsExactly(json, json, smile, json, json, json);
     }
 
     @Test
