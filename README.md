@@ -33,8 +33,8 @@ details.
 
 Dialogue starts with JSON. If an endpoint advertises `application/x-jackson-smile` in an `Accept` response header,
 Dialogue can send subsequent repeatable JSON bodies as SMILE when the serializer prefers it.
-If the server rejects SMILE with HTTP 415, Dialogue resends the request once as JSON and keeps using JSON for that
-base URI and endpoint for the life of the channel, even after DNS changes.
+If a server rejects SMILE with HTTP 415, Dialogue resends the request once as JSON and keeps using JSON for every
+endpoint of the channel for its lifetime, even after DNS changes.
 
 Set `-Ddialogue.request-content-type-negotiation.disabled=true` before creating channels to disable negotiation.
 
