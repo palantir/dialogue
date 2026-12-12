@@ -22,6 +22,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.stream.IntStream;
 import org.immutables.value.Value;
 import org.junit.jupiter.api.Test;
 
@@ -86,6 +91,34 @@ class ChannelStateTest {
         ChannelState.Key<String> key = new ChannelState.Key<>(String.class);
 
         assertThatThrownBy(() -> state.getState(key, () -> null)).isInstanceOf(Exception.class);
+    }
+
+    @Test
+    public void concurrent_callers_share_one_value_per_key() throws Exception {
+        ChannelState state = new ChannelState();
+        List<ChannelState.Key<UUID>> keys = IntStream.range(0, 64)
+                .mapToObj(_i -> new ChannelState.Key<>(UUID.class))
+                .toList();
+        int threads = 16;
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(threads);
+        try {
+            List<Future<List<UUID>>> results = IntStream.range(0, threads)
+                    .mapToObj(_i -> executor.submit(() -> {
+                        start.await();
+                        return keys.stream()
+                                .map(key -> state.getState(key, UUID::randomUUID))
+                                .toList();
+                    }))
+                    .toList();
+            start.countDown();
+            List<UUID> first = results.get(0).get();
+            for (Future<List<UUID>> result : results) {
+                assertThat(result.get()).isEqualTo(first);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     @Value.Immutable

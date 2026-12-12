@@ -31,6 +31,7 @@ import static org.mockito.Mockito.when;
 import com.codahale.metrics.Meter;
 import com.codahale.metrics.Timer;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.ListMultimap;
 import com.google.common.util.concurrent.Futures;
@@ -45,6 +46,8 @@ import com.palantir.conjure.java.client.config.NodeSelectionStrategy;
 import com.palantir.conjure.java.dialogue.serde.DefaultConjureRuntime;
 import com.palantir.dialogue.Channel;
 import com.palantir.dialogue.Endpoint;
+import com.palantir.dialogue.EndpointChannel;
+import com.palantir.dialogue.HttpMethod;
 import com.palantir.dialogue.Request;
 import com.palantir.dialogue.RequestBody;
 import com.palantir.dialogue.Response;
@@ -63,21 +66,32 @@ import com.palantir.refreshable.SettableRefreshable;
 import com.palantir.tracing.TestTracing;
 import com.palantir.tritium.metrics.registry.DefaultTaggedMetricRegistry;
 import com.palantir.tritium.metrics.registry.TaggedMetricRegistry;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.zip.GZIPInputStream;
 import org.assertj.core.data.Percentage;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
@@ -794,5 +808,186 @@ public final class DialogueChannelTest {
         assertThat(acceptEncoding).isEqualTo("foo");
         String requestRange = Iterables.getOnlyElement(reflectedRequestHeaders.get("Range"));
         assertThat(requestRange).isEqualTo("bytes 1-3");
+    }
+
+    @Test
+    public void negotiated_request_bodies_are_compressed() throws IOException {
+        Endpoint compressed = new Endpoint() {
+            @Override
+            public HttpMethod httpMethod() {
+                return HttpMethod.POST;
+            }
+
+            @Override
+            public String serviceName() {
+                return "service";
+            }
+
+            @Override
+            public String endpointName() {
+                return "endpoint";
+            }
+
+            @Override
+            public String version() {
+                return "1.2.3";
+            }
+
+            @Override
+            public Set<String> tags() {
+                return ImmutableSet.of("compress-request");
+            }
+        };
+        List<Request> sent = new ArrayList<>();
+        channel = DialogueChannel.builder()
+                .channelName("my-channel")
+                .clientConfiguration(stubConfig)
+                .factory(_args -> (_endpoint, req) -> {
+                    sent.add(req);
+                    return Futures.immediateFuture(
+                            new TestResponse().withHeader("Accept", "application/json, application/x-jackson-smile"));
+                })
+                .build();
+        EndpointChannel endpointChannel = channel.endpoint(compressed);
+        Futures.getUnchecked(endpointChannel.execute(
+                Request.builder().body(new NegotiableBody("application/json")).build()));
+        Futures.getUnchecked(endpointChannel.execute(
+                Request.builder().body(new NegotiableBody("application/json")).build()));
+
+        assertThat(sent).hasSize(2);
+        Request negotiated = sent.get(1);
+        assertThat(negotiated.headerParams().get("Content-Encoding")).containsExactly("gzip");
+        RequestBody body = negotiated.body().orElseThrow();
+        assertThat(body.contentType()).isEqualTo("application/x-jackson-smile");
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        body.writeTo(bytes);
+        try (InputStream decompressed = new GZIPInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            assertThat(decompressed.readAllBytes())
+                    .asString(StandardCharsets.UTF_8)
+                    .isEqualTo("application/x-jackson-smile");
+        }
+    }
+
+    @Test
+    public void smile_rejection_survives_dns_changes_but_advertisements_do_not() throws IOException {
+        String uri = "http://example.com/api";
+        TargetUri first = TargetUri.of(uri, InetAddress.getByName("192.0.2.1"));
+        TargetUri second = TargetUri.of(uri, InetAddress.getByName("192.0.2.2"));
+        SettableRefreshable<List<TargetUri>> targets = Refreshable.create(ImmutableList.of(first));
+        List<String> sent = new ArrayList<>();
+        String json = "application/json";
+        String smile = "application/x-jackson-smile";
+        channel = DialogueChannel.builder()
+                .channelName("my-channel")
+                .clientConfiguration(ClientConfiguration.builder()
+                        .from(stubConfig)
+                        .uris(ImmutableList.of(uri))
+                        .build())
+                .uris(targets)
+                .factory(_args -> (_endpoint, req) -> {
+                    String type = req.body().orElseThrow().contentType();
+                    sent.add(type);
+                    return Futures.immediateFuture(new TestResponse()
+                            .code(smile.equals(type) ? 415 : 200)
+                            .withHeader("Accept", smile));
+                })
+                .build();
+        Request post = Request.builder().body(new NegotiableBody(json)).build();
+        Futures.getUnchecked(channel.execute(endpoint, post));
+        targets.update(ImmutableList.of(second));
+        Futures.getUnchecked(channel.execute(endpoint, post));
+        Futures.getUnchecked(channel.execute(endpoint, post));
+        assertThat(sent).containsExactly(json, json, smile, json);
+
+        targets.update(ImmutableList.of(first));
+        Futures.getUnchecked(channel.execute(endpoint, post));
+        Futures.getUnchecked(channel.execute(endpoint, post));
+        assertThat(sent).containsExactly(json, json, smile, json, json, json);
+    }
+
+    @Test
+    public void negotiation_is_learned_per_host_and_through_direct_execute() {
+        Map<String, List<String>> sentContentTypes = new ConcurrentHashMap<>();
+        channel = DialogueChannel.builder()
+                .channelName("my-channel")
+                .clientConfiguration(ClientConfiguration.builder()
+                        .from(stubConfig)
+                        .uris(ImmutableList.of("http://advertising", "http://json-only"))
+                        .build())
+                .factory(args -> (_endpoint, req) -> {
+                    String host = args.uri().substring("http://".length());
+                    sentContentTypes
+                            .computeIfAbsent(host, _host -> new CopyOnWriteArrayList<>())
+                            .add(req.body().orElseThrow().contentType());
+                    TestResponse result = new TestResponse();
+                    return Futures.immediateFuture(
+                            host.equals("advertising")
+                                    ? result.withHeader("Accept", "application/json, application/x-jackson-smile")
+                                    : result);
+                })
+                .build();
+        for (int i = 0;
+                i < 100
+                        && (sentContentTypes
+                                                .getOrDefault("advertising", List.of())
+                                                .size()
+                                        < 3
+                                || sentContentTypes
+                                                .getOrDefault("json-only", List.of())
+                                                .size()
+                                        < 3);
+                i++) {
+            Futures.getUnchecked(channel.execute(
+                    endpoint,
+                    Request.builder()
+                            .body(new NegotiableBody("application/json"))
+                            .build()));
+        }
+        assertThat(sentContentTypes.get("advertising"))
+                .hasSizeGreaterThanOrEqualTo(3)
+                .startsWith("application/json")
+                .containsOnlyOnce("application/json");
+        assertThat(sentContentTypes.get("json-only"))
+                .hasSizeGreaterThanOrEqualTo(3)
+                .containsOnly("application/json");
+    }
+
+    /** Writes its content type as the body. */
+    private static final class NegotiableBody implements RequestBody {
+        private static final ImmutableList<String> SUPPORTED =
+                ImmutableList.of("application/x-jackson-smile", "application/json");
+        private final String contentType;
+
+        NegotiableBody(String contentType) {
+            this.contentType = contentType;
+        }
+
+        @Override
+        public void writeTo(OutputStream output) throws IOException {
+            output.write(contentType.getBytes(StandardCharsets.UTF_8));
+        }
+
+        @Override
+        public String contentType() {
+            return contentType;
+        }
+
+        @Override
+        public boolean repeatable() {
+            return true;
+        }
+
+        @Override
+        public List<String> supportedContentTypes() {
+            return SUPPORTED;
+        }
+
+        @Override
+        public Optional<RequestBody> withContentType(String value) {
+            return SUPPORTED.contains(value) ? Optional.of(new NegotiableBody(value)) : Optional.empty();
+        }
+
+        @Override
+        public void close() {}
     }
 }

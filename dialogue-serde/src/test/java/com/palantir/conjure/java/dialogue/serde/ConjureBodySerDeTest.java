@@ -22,6 +22,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.util.RawValue;
 import com.google.common.collect.ImmutableList;
 import com.palantir.conjure.java.api.errors.ErrorType;
 import com.palantir.conjure.java.api.errors.RemoteException;
@@ -31,18 +32,24 @@ import com.palantir.conjure.java.serialization.ObjectMappers;
 import com.palantir.dialogue.BinaryRequestBody;
 import com.palantir.dialogue.BodySerDe;
 import com.palantir.dialogue.RequestBody;
+import com.palantir.dialogue.Serializer;
 import com.palantir.dialogue.TestResponse;
 import com.palantir.dialogue.TypeMarker;
 import com.palantir.logsafe.Preconditions;
 import com.palantir.logsafe.exceptions.SafeIllegalArgumentException;
 import com.palantir.logsafe.exceptions.SafeRuntimeException;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
@@ -117,6 +124,68 @@ public class ConjureBodySerDeTest {
         RequestBody body = serializers.serializer(TYPE).serialize("test");
         assertThat(body.contentType()).isEqualTo(plain.getContentType());
         assertThat(serializers.deserializer(TYPE).accepts()).hasValue("application/json, text/plain");
+    }
+
+    @Test
+    public void testRequestBodySupportedContentTypes() throws IOException {
+        BodySerDe serializers = DefaultConjureRuntime.builder().build().bodySerDe();
+        RequestBody body = serializers.serializer(TYPE).serialize("test");
+        assertThat(body.contentType()).isEqualTo("application/json");
+        assertThat(body.supportedContentTypes())
+                .containsExactly("application/x-jackson-smile", "application/json", "application/cbor");
+
+        assertThat(body.withContentType("application/json")).containsSame(body);
+        assertThat(body.withContentType("application/unknown")).isEmpty();
+
+        RequestBody smile = body.withContentType("application/x-jackson-smile").orElseThrow();
+        assertThat(smile.contentType()).isEqualTo("application/x-jackson-smile");
+        assertThat(smile.repeatable()).isTrue();
+        assertThat(smile.supportedContentTypes()).isEqualTo(body.supportedContentTypes());
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        smile.writeTo(bytes);
+        assertThat(ObjectMappers.newServerSmileMapper().readValue(bytes.toByteArray(), String.class))
+                .isEqualTo("test");
+        assertThat(smile.withContentType("application/json").orElseThrow().contentType())
+                .isEqualTo("application/json");
+    }
+
+    @Test
+    public void testRequestBodyStreamFailureKeepsEncoding() {
+        Serializer<Map<String, Object>> serializer =
+                DefaultConjureRuntime.builder().build().bodySerDe().serializer(new TypeMarker<>() {});
+        RequestBody body = serializer.serialize(Map.of("plain", 1));
+        RequestBody smile = body.withContentType("application/x-jackson-smile").orElseThrow();
+
+        assertThatThrownBy(() -> smile.writeTo(new FailingOutputStream())).isInstanceOf(IOException.class);
+        assertThat(body.withContentType("application/x-jackson-smile")).isPresent();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"raw", "unpaired surrogate"})
+    public void testRequestBodyStopsOfferingEncodingThatCannotWriteValue(String unwritable) throws IOException {
+        Serializer<Map<String, Object>> serializer =
+                DefaultConjureRuntime.builder().build().bodySerDe().serializer(new TypeMarker<>() {});
+        // SMILE cannot write raw values or strings with unpaired surrogates, which JSON escapes
+        Object value = unwritable.equals("raw") ? new RawValue("1") : "x\uD800y";
+        RequestBody body = serializer.serialize(Map.of("value", value));
+        RequestBody smile = body.withContentType("application/x-jackson-smile").orElseThrow();
+
+        assertThatThrownBy(() -> smile.writeTo(new ByteArrayOutputStream()))
+                .isInstanceOf(JsonProcessingException.class);
+        assertThat(body.supportedContentTypes()).containsExactly("application/json", "application/cbor");
+        assertThat(serializer.serialize(Map.of("plain", 1)).withContentType("application/x-jackson-smile"))
+                .isEmpty();
+
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        body.writeTo(bytes);
+        assertThat(bytes.toString(StandardCharsets.UTF_8))
+                .isEqualTo(unwritable.equals("raw") ? "{\"value\":1}" : "{\"value\":\"x\\uD800y\"}");
+    }
+
+    @Test
+    public void testRequestBodySingleEncodingIsNotNegotiable() {
+        RequestBody body = conjureBodySerDe("application/json").serializer(TYPE).serialize("test");
+        assertThat(body.supportedContentTypes()).isEmpty();
     }
 
     @Test
@@ -318,6 +387,13 @@ public class ConjureBodySerDeTest {
         @Override
         public String toString() {
             return "StubEncoding{" + contentType + '}';
+        }
+    }
+
+    private static final class FailingOutputStream extends OutputStream {
+        @Override
+        public void write(int _value) throws IOException {
+            throw new IOException("Broken pipe");
         }
     }
 }
