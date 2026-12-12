@@ -47,6 +47,7 @@ import com.palantir.refreshable.Refreshable;
 import io.undertow.Undertow;
 import io.undertow.server.HttpServerExchange;
 import io.undertow.server.handlers.BlockingHandler;
+import io.undertow.server.handlers.HttpContinueReadHandler;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -81,16 +82,16 @@ class FailedRequestBodyTest {
         Serializer<Optional<FailsToSerialize>> serializer =
                 DefaultConjureRuntime.builder().build().bodySerDe().serializer(new TypeMarker<>() {});
 
+        // Wait for the server to start reading before serialization fails, even though the body writes no bytes.
         assertThatThrownBy(() -> Futures.getUnchecked(endpoint.execute(Request.builder()
+                        .putHeaderParams("Expect", "100-continue")
                         .body(serializer.serialize(Optional.of(new FailsToSerialize())))
                         .build())))
                 .hasRootCauseInstanceOf(IllegalStateException.class);
 
-        // A conjure server reads an empty optional body as Optional.empty() and invokes the endpoint. Each of the
-        // three attempts is checked once the server has handled whatever reached it.
-        await().pollDelay(Duration.ofMillis(500))
-                .atMost(Duration.ofSeconds(5))
-                .untilAsserted(() -> assertThat(received).doesNotContain(0));
+        // A complete empty body would invoke the endpoint with Optional.empty(). All three attempts must abort.
+        await().atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> assertThat(received).containsExactly(-1, -1, -1));
     }
 
     @Test
@@ -151,7 +152,8 @@ class FailedRequestBodyTest {
     private ServiceConfiguration startServer() {
         SSLContext sslContext = SslSocketFactories.createSslContext(TestConfigurations.SSL_CONFIG);
         undertow = Undertow.builder()
-                .addHttpsListener(0, "localhost", sslContext, new BlockingHandler(this::handle))
+                .addHttpsListener(
+                        0, "localhost", sslContext, new HttpContinueReadHandler(new BlockingHandler(this::handle)))
                 .build();
         undertow.start();
         Undertow.ListenerInfo listenerInfo = Iterables.getOnlyElement(undertow.getListenerInfo());
