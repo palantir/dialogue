@@ -17,6 +17,7 @@
 package com.palantir.dialogue.annotations.processor.data;
 
 import com.google.common.base.Splitter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
@@ -39,7 +40,10 @@ public final class HttpPathParser {
 
             List<HttpPathSegment> pathSegments = SPLITTER.splitToStream(path)
                     .map(HttpPathParser::toHttpPathSegment)
-                    .collect(Collectors.toList());
+                    .collect(Collectors.toCollection(ArrayList::new));
+            if (!pathSegments.isEmpty() && path.endsWith("/")) {
+                pathSegments.add(HttpPathSegments.fixed(""));
+            }
 
             return Optional.of(ImmutableHttpPath.of(pathSegments));
         } catch (IllegalArgumentException e) {

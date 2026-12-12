@@ -64,6 +64,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicReference;
 import org.assertj.core.api.AbstractStringAssert;
 import org.assertj.core.api.OptionalAssert;
 import org.junit.jupiter.api.AfterEach;
@@ -378,6 +379,16 @@ public final class MyServiceIntegrationTest {
                         .putAll("q1", "var1", "var2")
                         .build(),
                 new MyCustomType("var3"));
+    }
+
+    @Test
+    void literalPathRetainsTrailingSlash() {
+        AtomicReference<String> receivedPath = new AtomicReference<>();
+        undertowHandler = exchange -> receivedPath.set(exchange.exchange.getRelativePath());
+
+        myServiceDialogue.widgetsWithTrailingSlash();
+
+        assertThat(receivedPath.get()).as("request path received by Undertow").isEqualTo("/widgets/");
     }
 
     @Test
