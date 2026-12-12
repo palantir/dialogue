@@ -54,6 +54,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import javax.net.ssl.SSLContext;
@@ -101,9 +102,8 @@ class FailedRequestBodyTest {
                 .hasRootCauseInstanceOf(IllegalStateException.class);
 
         // Closing the compressor writes a valid gzip stream, which must not reach the server as a complete request
-        await().pollDelay(Duration.ofMillis(500))
-                .atMost(Duration.ofSeconds(5))
-                .untilAsserted(() -> assertThat(received).containsOnly(-1));
+        await().atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> assertThat(received).containsExactly(-1));
 
         // A body that succeeds still completes the request once the compressor finishes
         try (Response response = Futures.getUnchecked(endpoint.execute(
@@ -184,7 +184,10 @@ class FailedRequestBodyTest {
 
         @Override
         public void writeTo(OutputStream output) throws IOException {
-            output.write(new byte[SIZE]);
+            // Zeros compress to less than a socket buffer, so the server may never see the request at all.
+            byte[] bytes = new byte[SIZE];
+            new Random(1).nextBytes(bytes);
+            output.write(bytes);
             if (fail) {
                 throw new IllegalStateException("bug while writing");
             }
