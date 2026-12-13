@@ -56,7 +56,7 @@ com.palantir.deadlines:deadlines:0.32.0 (1 constraints: 3705313b)
 
 com.palantir.goethe:goethe:0.32.0 (1 constraints: 3705313b)
 
-com.palantir.javapoet:javapoet:0.23.0 (2 constraints: 2b113aee)
+com.palantir.javapoet:javapoet:0.24.0 (2 constraints: 2c1161ee)
 
 com.palantir.refreshable:refreshable:2.21.0 (2 constraints: 4d1919db)
 
