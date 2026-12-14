@@ -42,7 +42,7 @@ class CleanerSupportTest {
     }
 
     @Test
-    void lazyCleanerDaemonDoesNotInheritRequestContext() throws Exception {
+    void cleanerDaemonDoesNotInheritRequestContext() throws Exception {
         request.set(new Object());
         ClassLoader callerLoader = Thread.currentThread().getContextClassLoader();
         Cleaner cleaner;

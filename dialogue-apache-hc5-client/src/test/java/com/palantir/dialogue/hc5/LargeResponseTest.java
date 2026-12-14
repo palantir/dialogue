@@ -38,12 +38,17 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 import javax.net.ssl.SSLContext;
+import jdk.jfr.Recording;
+import jdk.jfr.consumer.RecordingFile;
+import org.apache.hc.core5.http.StreamClosedException;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -158,7 +163,8 @@ public final class LargeResponseTest {
 
     @ParameterizedTest
     @MethodSource("responseTestArguments")
-    public void consumed_response_reuses_connection(CloseType closeType, TransferEncoding encoding) throws Exception {
+    public void consumed_response_closes_without_stream_closed_exception(
+            CloseType closeType, TransferEncoding encoding, @TempDir Path tempDir) throws Exception {
         byte[] payload = "complete".getBytes(StandardCharsets.UTF_8);
         Undertow server = startServer(new BlockingHandler(exchange -> {
             encoding.apply(exchange, payload.length);
@@ -183,7 +189,7 @@ public final class LargeResponseTest {
                     firstPort = response.getFirstHeader("ClientPort").orElseThrow();
                     InputStream body = response.body();
                     assertThat(body.readAllBytes()).containsExactly(payload);
-                    closeType.close(body, response);
+                    assertCloseDoesNotThrowStreamClosedException(closeType, body, response, tempDir);
                 }
                 try (Response response =
                         channel.execute(TestEndpoint.POST, request).get()) {
@@ -194,6 +200,25 @@ public final class LargeResponseTest {
         } finally {
             server.stop();
         }
+    }
+
+    private static void assertCloseDoesNotThrowStreamClosedException(
+            CloseType closeType, InputStream body, Response response, Path tempDir) throws IOException {
+        Path recordingFile = tempDir.resolve("response-close.jfr");
+        long closingThreadId = Thread.currentThread().getId();
+        // The close path used to catch the exception, so checking the caller or the connection pool misses it.
+        try (Recording recording = new Recording()) {
+            recording.enable("jdk.JavaExceptionThrow").withoutStackTrace();
+            recording.start();
+            closeType.close(body, response);
+            recording.stop();
+            recording.dump(recordingFile);
+        }
+        assertThat(RecordingFile.readAllEvents(recordingFile))
+                .noneMatch(
+                        event -> event.getClass("thrownClass").getName().equals(StreamClosedException.class.getName())
+                                && event.getThread().getJavaThreadId() == closingThreadId,
+                        "an HC5 StreamClosedException on the closing thread");
     }
 
     private static Stream<Arguments> responseTestArguments() {
