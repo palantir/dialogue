@@ -91,7 +91,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.zip.GZIPInputStream;
@@ -873,9 +875,30 @@ public final class DialogueChannelTest {
 
     @Test
     void expired_deadline_prevents_json_resend_after_415() throws Exception {
+        assertSmileFailureDoesNotOutliveDeadline(
+                new NegotiableBody("application/json"),
+                (_smileRequest, smileResponse) -> smileResponse.set(new TestResponse().code(415)));
+    }
+
+    @Test
+    void expired_deadline_prevents_json_resend_after_unencodable_smile() throws Exception {
+        assertSmileFailureDoesNotOutliveDeadline(
+                new UnencodableSmileBody("application/json", new AtomicBoolean()), (smileRequest, smileResponse) -> {
+                    try {
+                        smileRequest.body().orElseThrow().writeTo(OutputStream.nullOutputStream());
+                        smileResponse.set(new TestResponse().code(200));
+                    } catch (IOException | RuntimeException e) {
+                        smileResponse.setException(e);
+                    }
+                });
+    }
+
+    private void assertSmileFailureDoesNotOutliveDeadline(
+            RequestBody body, BiConsumer<Request, SettableFuture<Response>> smileTransport) throws Exception {
         String json = "application/json";
         String smile = "application/x-jackson-smile";
-        List<String> attempts = new ArrayList<>();
+        List<String> attempts = new CopyOnWriteArrayList<>();
+        List<Request> smileRequests = new CopyOnWriteArrayList<>();
         SettableFuture<Response> rejection = SettableFuture.create();
         channel = DialogueChannel.builder()
                 .channelName("my-channel")
@@ -887,13 +910,14 @@ public final class DialogueChannelTest {
                 .factory(_args -> (_endpoint, req) -> {
                     String type = req.body().orElseThrow().contentType();
                     attempts.add(type);
-                    return smile.equals(type)
-                            ? rejection
-                            : Futures.immediateFuture(
-                                    new TestResponse().code(200).withHeader("Accept", smile));
+                    if (smile.equals(type)) {
+                        smileRequests.add(req);
+                        return rejection;
+                    }
+                    return Futures.immediateFuture(new TestResponse().code(200).withHeader("Accept", smile));
                 })
                 .build();
-        Request post = Request.builder().body(new NegotiableBody(json)).build();
+        Request post = Request.builder().body(body).build();
         Futures.getUnchecked(channel.execute(endpoint, post));
         try (CloseableTracer ignored = CloseableTracer.startSpan("test")) {
             Request inbound =
@@ -906,9 +930,12 @@ public final class DialogueChannelTest {
             ListenableFuture<Response> result = channel.execute(endpoint, post);
             assertThat(attempts).containsExactly(json, smile);
             Thread.sleep(500);
-            rejection.set(new TestResponse().code(415));
-            assertThat(attempts).containsExactly(json, smile);
+            // Transports can complete responses on threads without the caller's trace, which carries the deadline.
+            Thread transport = new Thread(() -> smileTransport.accept(smileRequests.get(0), rejection));
+            transport.start();
+            transport.join();
             assertThatThrownBy(result::get).hasCauseInstanceOf(DeadlineExpiredException.class);
+            assertThat(attempts).containsExactly(json, smile);
         }
     }
 
@@ -1029,6 +1056,51 @@ public final class DialogueChannelTest {
         @Override
         public Optional<RequestBody> withContentType(String value) {
             return SUPPORTED.contains(value) ? Optional.of(new NegotiableBody(value)) : Optional.empty();
+        }
+
+        @Override
+        public void close() {}
+    }
+
+    /** Fails to write SMILE, after which it stops offering SMILE, as serializers do for values SMILE can't encode. */
+    private static final class UnencodableSmileBody implements RequestBody {
+        private final String contentType;
+        private final AtomicBoolean smileFailed;
+
+        UnencodableSmileBody(String contentType, AtomicBoolean smileFailed) {
+            this.contentType = contentType;
+            this.smileFailed = smileFailed;
+        }
+
+        @Override
+        public void writeTo(OutputStream output) throws IOException {
+            if (contentType.equals("application/x-jackson-smile")) {
+                smileFailed.set(true);
+                throw new IOException("Cannot encode as SMILE");
+            }
+            output.write(contentType.getBytes(StandardCharsets.UTF_8));
+        }
+
+        @Override
+        public String contentType() {
+            return contentType;
+        }
+
+        @Override
+        public boolean repeatable() {
+            return true;
+        }
+
+        @Override
+        public List<String> supportedContentTypes() {
+            return smileFailed.get() ? ImmutableList.of("application/json") : NegotiableBody.SUPPORTED;
+        }
+
+        @Override
+        public Optional<RequestBody> withContentType(String value) {
+            return supportedContentTypes().contains(value)
+                    ? Optional.of(new UnencodableSmileBody(value, smileFailed))
+                    : Optional.empty();
         }
 
         @Override

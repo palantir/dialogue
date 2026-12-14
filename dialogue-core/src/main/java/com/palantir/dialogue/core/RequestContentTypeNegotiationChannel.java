@@ -32,6 +32,9 @@ import com.palantir.logsafe.Preconditions;
 import com.palantir.logsafe.SafeArg;
 import com.palantir.logsafe.logger.SafeLogger;
 import com.palantir.logsafe.logger.SafeLoggerFactory;
+import com.palantir.tracing.CloseableSpan;
+import com.palantir.tracing.Detached;
+import com.palantir.tracing.DetachedSpan;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.List;
@@ -150,6 +153,8 @@ final class RequestContentTypeNegotiationChannel implements Channel {
         if (smile.isEmpty()) {
             return delegate.execute(endpoint, request);
         }
+        // Callbacks can run on a thread without this trace, which carries the deadline that bounds the resend.
+        Detached trace = DetachedSpan.detach();
         SmileAttempt attempt = new SmileAttempt(body, smile.get());
         Request negotiated = Request.builder().from(request).body(attempt).build();
         ListenableFuture<Response> result =
@@ -165,13 +170,19 @@ final class RequestContentTypeNegotiationChannel implements Channel {
                                 SafeArg.of("serviceName", endpoint.serviceName()),
                                 SafeArg.of("endpointName", endpoint.endpointName()));
                     }
-                    return delegate.execute(endpoint, request);
+                    return resend(trace, endpoint, request);
                 });
         return DialogueFutures.catchingAllAsync(
                 result,
                 throwable -> attempt.unencodable
-                        ? delegate.execute(endpoint, request)
+                        ? resend(trace, endpoint, request)
                         : Futures.immediateFailedFuture(throwable));
+    }
+
+    private ListenableFuture<Response> resend(Detached trace, Endpoint endpoint, Request request) {
+        try (CloseableSpan ignored = trace.attach()) {
+            return delegate.execute(endpoint, request);
+        }
     }
 
     /**
