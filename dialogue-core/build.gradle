@@ -4,6 +4,7 @@ apply plugin: 'com.palantir.revapi'
 
 dependencies {
     api project(':dialogue-target')
+    api 'com.palantir.callcontext:call-context'
     api 'com.palantir.conjure.java.runtime:client-config'
     api 'org.jspecify:jspecify'
 

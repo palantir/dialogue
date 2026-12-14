@@ -22,6 +22,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.palantir.callcontext.CallContext;
 import com.palantir.conjure.java.api.config.service.ServiceConfiguration;
 import com.palantir.conjure.java.api.config.service.ServiceConfigurationFactory;
 import com.palantir.conjure.java.api.config.service.ServicesConfigBlock;
@@ -108,7 +109,8 @@ final class ReloadingClientFactory implements DialogueClients.ReloadingFactory {
                                 dnsResult.resolvedHosts(),
                                 params.taggedMetrics())))
                 .factory(args -> ApacheHttpClientChannels.createSingleUri(args, apacheClient))
-                .deadlineEnforcement(params.deadlineEnforcement());
+                .deadlineEnforcement(params.deadlineEnforcement())
+                .propagateCallContextKeys(params.propagatedCallContextKeys());
         params.concurrencyLimiterExponentialRamp().ifPresent(builder::concurrencyLimiterExponentialRamp);
         return builder.build();
     }
@@ -168,6 +170,8 @@ final class ReloadingClientFactory implements DialogueClients.ReloadingFactory {
         Optional<ExecutorService> blockingExecutor();
 
         Optional<Boolean> deadlineEnforcement();
+
+        ImmutableList<CallContext.WireKey<?>> propagatedCallContextKeys();
 
         OptionalInt concurrencyLimiterExponentialRamp();
     }
@@ -448,6 +452,33 @@ final class ReloadingClientFactory implements DialogueClients.ReloadingFactory {
     @Override
     public ReloadingFactory withDeadlineEnforcement(boolean deadlineEnforcementEnabled) {
         return new ReloadingClientFactory(params.withDeadlineEnforcement(deadlineEnforcementEnabled), cache);
+    }
+
+    @Override
+    public ReloadingFactory withPropagatedCallContextKey(CallContext.WireKey<?> key) {
+        Preconditions.checkNotNull(key, "key");
+        if (params.propagatedCallContextKeys().contains(key)) {
+            return this;
+        }
+        ImmutableList<CallContext.WireKey<?>> updated = ImmutableList.<CallContext.WireKey<?>>builder()
+                .addAll(params.propagatedCallContextKeys())
+                .add(key)
+                .build();
+        return new ReloadingClientFactory(params.withPropagatedCallContextKeys(updated), cache);
+    }
+
+    @Override
+    public ReloadingFactory withPropagatedCallContextKeys(Iterable<? extends CallContext.WireKey<?>> keys) {
+        Preconditions.checkNotNull(keys, "keys");
+        ImmutableList.Builder<CallContext.WireKey<?>> updated =
+                ImmutableList.<CallContext.WireKey<?>>builder().addAll(params.propagatedCallContextKeys());
+        for (CallContext.WireKey<?> key : keys) {
+            Preconditions.checkNotNull(key, "key");
+            if (!params.propagatedCallContextKeys().contains(key)) {
+                updated.add(key);
+            }
+        }
+        return new ReloadingClientFactory(params.withPropagatedCallContextKeys(updated.build()), cache);
     }
 
     @Override

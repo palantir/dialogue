@@ -19,6 +19,8 @@ package com.palantir.dialogue.clients;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.ImmutableList;
+import com.palantir.callcontext.CallContext;
 import com.palantir.conjure.java.api.config.service.ServiceConfiguration;
 import com.palantir.conjure.java.client.config.ClientConfiguration;
 import com.palantir.conjure.java.client.config.TlsKeyExchangeModes;
@@ -140,6 +142,7 @@ final class ChannelCache {
                 .dnsRefreshInterval(reloadingParams.dnsRefreshInterval())
                 .dnsNodeDiscovery(overrideHostIndex.isEmpty() && reloadingParams.dnsNodeDiscovery())
                 .deadlineEnforcement(reloadingParams.deadlineEnforcement())
+                .propagatedCallContextKeys(reloadingParams.propagatedCallContextKeys())
                 .concurrencyLimiterExponentialRamp(reloadingParams.concurrencyLimiterExponentialRamp())
                 .build());
     }
@@ -187,7 +190,8 @@ final class ChannelCache {
                 .overrideHostIndex(channelCacheRequest.overrideHostIndex().stream()
                         .mapToInt(OverrideHostIndex::index)
                         .findAny())
-                .deadlineEnforcement(channelCacheRequest.deadlineEnforcement());
+                .deadlineEnforcement(channelCacheRequest.deadlineEnforcement())
+                .propagateCallContextKeys(channelCacheRequest.propagatedCallContextKeys());
         channelCacheRequest.concurrencyLimiterExponentialRamp().ifPresent(builder::concurrencyLimiterExponentialRamp);
         return builder.build();
     }
@@ -286,6 +290,8 @@ final class ChannelCache {
         boolean dnsNodeDiscovery();
 
         Optional<Boolean> deadlineEnforcement();
+
+        ImmutableList<CallContext.WireKey<?>> propagatedCallContextKeys();
 
         OptionalInt concurrencyLimiterExponentialRamp();
     }

@@ -17,6 +17,8 @@
 package com.palantir.dialogue.core;
 
 import com.github.benmanes.caffeine.cache.Ticker;
+import com.google.common.collect.ImmutableList;
+import com.palantir.callcontext.CallContext;
 import com.palantir.conjure.java.client.config.ClientConfiguration;
 import com.palantir.conjure.java.client.config.ClientConfiguration.ClientQoS;
 import com.palantir.logsafe.DoNotLog;
@@ -88,6 +90,8 @@ interface Config {
     default Optional<Boolean> deadlineEnforcement() {
         return Optional.empty();
     }
+
+    ImmutableList<CallContext.WireKey<?>> propagatedCallContextKeys();
 
     @Value.Default
     default Optional<Duration> queueTimeout() {

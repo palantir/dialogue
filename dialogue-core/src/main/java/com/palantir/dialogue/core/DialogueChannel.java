@@ -25,6 +25,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.errorprone.annotations.CheckReturnValue;
+import com.palantir.callcontext.CallContext;
 import com.palantir.conjure.java.client.config.ClientConfiguration;
 import com.palantir.dialogue.Channel;
 import com.palantir.dialogue.Endpoint;
@@ -148,6 +149,26 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
 
         public Builder deadlineEnforcement(Optional<Boolean> deadlineEnforcement) {
             builder.deadlineEnforcement(deadlineEnforcement);
+            return this;
+        }
+
+        /**
+         * Opts into propagating the given {@link CallContext.WireKey} on outbound requests sent by this channel.
+         * By default no custom {@link CallContext} keys are propagated.
+         */
+        @Beta
+        public Builder propagateCallContextKey(CallContext.WireKey<?> key) {
+            builder.addPropagatedCallContextKeys(Preconditions.checkNotNull(key, "key"));
+            return this;
+        }
+
+        /**
+         * Opts into propagating the given {@link CallContext.WireKey}s on outbound requests sent by this channel.
+         * By default no custom {@link CallContext} keys are propagated.
+         */
+        @Beta
+        public Builder propagateCallContextKeys(Iterable<? extends CallContext.WireKey<?>> keys) {
+            builder.addAllPropagatedCallContextKeys(Preconditions.checkNotNull(keys, "keys"));
             return this;
         }
 
@@ -363,6 +384,7 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
                 channel = DeprecationWarningChannel.create(cf, channel, endpoint);
                 channel = ContentDecodingChannel.create(cf, channel, endpoint);
                 channel = new RetryAdvertisementChannel(channel);
+                channel = CallContextPropagationChannel.create(channel, cf.propagatedCallContextKeys());
                 channel = new RangeAcceptsIdentityEncodingChannel(channel);
                 channel = ContentEncodingChannel.of(channel, endpoint);
                 channel = TracedChannel.create(cf, channel, endpoint);

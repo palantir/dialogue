@@ -19,6 +19,7 @@ package com.palantir.dialogue.clients;
 import com.google.common.annotations.Beta;
 import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.CheckReturnValue;
+import com.palantir.callcontext.CallContext;
 import com.palantir.conjure.java.api.config.service.ServicesConfigBlock;
 import com.palantir.conjure.java.client.config.ClientConfiguration;
 import com.palantir.conjure.java.clients.ConjureClients;
@@ -221,6 +222,22 @@ public final class DialogueClients {
          * The default factory will use a "defer" enforcement strategy.
          */
         ReloadingFactory withDeadlineEnforcement(boolean deadlineEnforcementEnabled);
+
+        /**
+         * Opts into propagating the given {@link CallContext.WireKey} on outbound requests sent by clients created from
+         * the returned factory. Multiple calls are additive. By default no custom {@link CallContext} keys are
+         * propagated.
+         */
+        @Beta
+        ReloadingFactory withPropagatedCallContextKey(CallContext.WireKey<?> key);
+
+        /**
+         * Opts into propagating the given {@link CallContext.WireKey}s on outbound requests sent by clients created
+         * from the returned factory. Multiple calls are additive. By default no custom {@link CallContext} keys are
+         * propagated.
+         */
+        @Beta
+        ReloadingFactory withPropagatedCallContextKeys(Iterable<? extends CallContext.WireKey<?>> keys);
 
         /**
          * Configures the maximum size of response bodies (i.e. headers and other parts of the response are not limited)

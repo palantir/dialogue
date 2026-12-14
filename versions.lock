@@ -22,17 +22,19 @@ com.github.ben-manes.caffeine:caffeine:3.3.1 (3 constraints: 00287433)
 
 com.google.auto:auto-common:1.2.2 (1 constraints: 181210fb)
 
-com.google.code.findbugs:jsr305:3.0.2 (9 constraints: 0e9ceffe)
+com.google.code.findbugs:jsr305:3.0.2 (10 constraints: 49aca74f)
 
-com.google.errorprone:error_prone_annotations:2.52.0 (19 constraints: ea2e278d)
+com.google.errorprone:error_prone_annotations:2.52.0 (20 constraints: 593fbfe4)
 
 com.google.guava:failureaccess:1.0.3 (1 constraints: 160ae3b4)
 
-com.google.guava:guava:33.8.0-jre (18 constraints: 0a407be0)
+com.google.guava:guava:33.8.0-jre (19 constraints: ec511879)
 
 com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava (1 constraints: bd17c918)
 
 com.google.j2objc:j2objc-annotations:3.1 (1 constraints: b809f1a0)
+
+com.palantir.callcontext:call-context:999 (1 constraints: c104512c)
 
 com.palantir.common:streams:2.18.0 (1 constraints: 3d05473b)
 
@@ -52,7 +54,7 @@ com.palantir.conjure.java.runtime:conjure-java-jackson-serialization:8.54.0 (2 c
 
 com.palantir.conjure.java.runtime:keystores:8.54.0 (2 constraints: 651937de)
 
-com.palantir.deadlines:deadlines:0.32.0 (1 constraints: 3705313b)
+com.palantir.deadlines:deadlines:999 (2 constraints: b6146a7b)
 
 com.palantir.goethe:goethe:0.32.0 (1 constraints: 3705313b)
 
@@ -62,39 +64,39 @@ com.palantir.refreshable:refreshable:2.21.0 (2 constraints: 4d1919db)
 
 com.palantir.ri:resource-identifier:2.27.0 (2 constraints: 5f15feda)
 
-com.palantir.safe-logging:logger:3.22.0 (13 constraints: c0d24421)
+com.palantir.safe-logging:logger:3.22.0 (14 constraints: 2de35b71)
 
 com.palantir.safe-logging:logger-slf4j:3.22.0 (1 constraints: 320e9150)
 
 com.palantir.safe-logging:logger-spi:3.22.0 (2 constraints: 731e78b0)
 
-com.palantir.safe-logging:preconditions:3.22.0 (20 constraints: 05457e2c)
+com.palantir.safe-logging:preconditions:3.22.0 (21 constraints: 7255e599)
 
-com.palantir.safe-logging:safe-logging:3.22.0 (19 constraints: 6136202e)
+com.palantir.safe-logging:safe-logging:3.22.0 (20 constraints: ce4678e9)
 
 com.palantir.safethreadlocalrandom:safe-thread-local-random:0.17.0 (1 constraints: 3a05383b)
 
 com.palantir.tokens:auth-tokens:4.15.0 (3 constraints: 2028478d)
 
-com.palantir.tracing:tracing:6.44.0 (3 constraints: b62462fd)
+com.palantir.tracing:tracing:6.44.0 (4 constraints: 2b35927c)
 
 com.palantir.tracing:tracing-api:6.44.0 (2 constraints: 1512f718)
 
-com.palantir.tritium:tritium-api:0.146.0 (2 constraints: 971fbcf4)
+com.palantir.tritium:tritium-api:0.147.0 (2 constraints: 991ff1f4)
 
-com.palantir.tritium:tritium-caffeine:0.146.0 (1 constraints: 6d05aa40)
+com.palantir.tritium:tritium-caffeine:0.147.0 (1 constraints: 6d05aa40)
 
-com.palantir.tritium:tritium-core:0.146.0 (1 constraints: 7310b9b2)
+com.palantir.tritium:tritium-core:0.147.0 (1 constraints: 7410bcb2)
 
-com.palantir.tritium:tritium-ids:0.146.0 (1 constraints: fe0f9aa6)
+com.palantir.tritium:tritium-ids:0.147.0 (1 constraints: fe0f9aa6)
 
-com.palantir.tritium:tritium-metrics:0.146.0 (3 constraints: 9c24a40b)
+com.palantir.tritium:tritium-metrics:0.147.0 (3 constraints: 9f240d0c)
 
-com.palantir.tritium:tritium-registry:0.146.0 (6 constraints: 9c685468)
+com.palantir.tritium:tritium-registry:0.147.0 (7 constraints: 4279b987)
 
 com.squareup:javapoet:1.13.0 (1 constraints: f50b65f7)
 
-io.dropwizard.metrics:metrics-core:4.2.40 (6 constraints: 8d61f3a0)
+io.dropwizard.metrics:metrics-core:4.2.40 (7 constraints: fd7133f8)
 
 javax.annotation:javax.annotation-api:1.3.2 (1 constraints: 0805fb35)
 

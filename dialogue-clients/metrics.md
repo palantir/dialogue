@@ -159,6 +159,32 @@ Instrumentation for the PIN_UNTIL_ERROR node selection strategy.
 Instrumentation for the ROUND_ROBIN node selection strategy (currently implemented by BalancedChannel).
 - `dialogue.roundrobin.success` tagged `channel-name`, `hostIndex` (meter): Meter of the requests that were successfully made, tagged by the index of the host. (Note if there are >10 nodes this metric will not be recorded).
 
+## Call Context
+
+`com.palantir.callcontext:call-context`
+
+### callcontext.deadline
+Metrics for deadlines stored in the call context.
+- `callcontext.deadline.expired` (meter): Marked every time a deadline expiration is reached
+  - `cause`
+    - `internal`: A deadline expiration was caused by an internal process, such as a server's inability to meet its own internal deadline even though a client provided ample time.
+    - `external`: A deadline expiration was caused due to the inability to meet an externally provided deadline, such as a server being unable to complete required work before a client-provided deadline elapses.
+  - `intent`: Describes the intent (or not) to propagate an expired deadline on further RPC calls.
+    - `throw`: Enforcement was enabled for this trace at the time the deadline expiration was reached, and an exception was thrown.
+    - `propagate`: Deadline propagation was enabled for this trace at the time the deadline expiration was reached. This means that further RPC calls will still potentially propagate an expired deadline value.
+    - `propagate-already-expired`: Deadline propagation was enabled for this trace, but the deadline had already expired by the time it was first received.
+  - `budget`: Records the original deadline budget bucket at the time of a deadline expiration.
+    - `sub-100ms`: Original deadline budget was less than 100 milliseconds.
+    - `sub-1s`: Original deadline budget was less than 1 second.
+    - `sub-10s`: Original deadline budget was less than 10 seconds.
+    - `sub-100s`: Original deadline budget was less than 100 seconds.
+    - `above-100s`: Original deadline budget was 100 seconds or more.
+- `callcontext.deadline.divergence` (meter): Marked when the call context and the trace disagree on a request's deadline. Each mark is a read whose deadline changes once deadlines are read from the call context instead of the trace.
+  - `kind`
+    - `context-only`: The call context has a deadline and the trace doesn't, for example because the code started a new trace.
+    - `trace-only`: The trace has a deadline and the call context doesn't.
+    - `different`: Both have a deadline, but their remaining times differ by more than 100 ms.
+
 ## Conjure Java Jackson Serialization
 
 `com.palantir.conjure.java.runtime:conjure-java-jackson-serialization`
