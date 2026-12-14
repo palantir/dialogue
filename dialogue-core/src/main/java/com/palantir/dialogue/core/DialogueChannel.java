@@ -153,22 +153,22 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
         }
 
         /**
-         * Opts into propagating the given {@link CallContext.WireKey} on outbound requests sent by this channel.
-         * By default no custom {@link CallContext} keys are propagated.
+         * Opts into propagating {@link CallContext} values with the given {@link CallContext.HeaderPropagator} on
+         * outbound requests sent by this channel. By default no custom {@link CallContext} values are propagated.
          */
         @Beta
-        public Builder propagateCallContextKey(CallContext.WireKey<?> key) {
-            builder.addPropagatedCallContextKeys(Preconditions.checkNotNull(key, "key"));
+        public Builder addCallContextPropagator(CallContext.HeaderPropagator propagator) {
+            builder.addCallContextPropagators(Preconditions.checkNotNull(propagator, "propagator"));
             return this;
         }
 
         /**
-         * Opts into propagating the given {@link CallContext.WireKey}s on outbound requests sent by this channel.
-         * By default no custom {@link CallContext} keys are propagated.
+         * Opts into propagating {@link CallContext} values with the given {@link CallContext.HeaderPropagator}s on
+         * outbound requests sent by this channel. By default no custom {@link CallContext} values are propagated.
          */
         @Beta
-        public Builder propagateCallContextKeys(Iterable<? extends CallContext.WireKey<?>> keys) {
-            builder.addAllPropagatedCallContextKeys(Preconditions.checkNotNull(keys, "keys"));
+        public Builder addCallContextPropagators(Iterable<? extends CallContext.HeaderPropagator> propagators) {
+            builder.addAllCallContextPropagators(Preconditions.checkNotNull(propagators, "propagators"));
             return this;
         }
 
@@ -384,7 +384,7 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
                 channel = DeprecationWarningChannel.create(cf, channel, endpoint);
                 channel = ContentDecodingChannel.create(cf, channel, endpoint);
                 channel = new RetryAdvertisementChannel(channel);
-                channel = CallContextPropagationChannel.create(channel, cf.propagatedCallContextKeys());
+                channel = CallContextPropagationChannel.create(channel, cf.callContextPropagators());
                 channel = new RangeAcceptsIdentityEncodingChannel(channel);
                 channel = ContentEncodingChannel.of(channel, endpoint);
                 channel = TracedChannel.create(cf, channel, endpoint);

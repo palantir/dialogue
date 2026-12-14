@@ -91,7 +91,7 @@ interface Config {
         return Optional.empty();
     }
 
-    ImmutableList<CallContext.WireKey<?>> propagatedCallContextKeys();
+    ImmutableList<CallContext.HeaderPropagator> callContextPropagators();
 
     @Value.Default
     default Optional<Duration> queueTimeout() {

@@ -30,13 +30,15 @@ import org.junit.jupiter.api.Test;
 
 final class CallContextPropagationChannelTest {
 
-    private static final CallContext.WireKey<String> PRIORITY =
-            CallContext.WireKey.create("priority", "X-Request-Priority", value -> value, raw -> raw);
-    private static final CallContext.WireKey<String> ATTRIBUTION =
-            CallContext.WireKey.create("attribution", "X-Attribution-Key", value -> value, raw -> raw);
+    private static final CallContext.Key<String> PRIORITY_KEY = CallContext.Key.create("priority");
+    private static final CallContext.HeaderPropagator PRIORITY =
+            CallContext.HeaderPropagator.forHeader(PRIORITY_KEY, "X-Request-Priority", value -> value, raw -> raw);
+    private static final CallContext.Key<String> ATTRIBUTION_KEY = CallContext.Key.create("attribution");
+    private static final CallContext.HeaderPropagator ATTRIBUTION =
+            CallContext.HeaderPropagator.forHeader(ATTRIBUTION_KEY, "X-Attribution-Key", value -> value, raw -> raw);
 
     @Test
-    void create_returns_delegate_unchanged_when_no_keys_configured() {
+    void create_returns_delegate_unchanged_when_no_propagators_configured() {
         EndpointChannel delegate = _request -> Futures.immediateFuture(new TestResponse());
         assertThat(CallContextPropagationChannel.create(delegate, ImmutableList.of()))
                 .isSameAs(delegate);
@@ -53,8 +55,8 @@ final class CallContextPropagationChannelTest {
                 ImmutableList.of(PRIORITY));
 
         try (CallContextScope ignored = CallContext.empty()
-                .with(PRIORITY, "high")
-                .with(ATTRIBUTION, "internal-cost-center")
+                .with(PRIORITY_KEY, "high")
+                .with(ATTRIBUTION_KEY, "internal-cost-center")
                 .attach()) {
             assertThat(channel.execute(Request.builder().build())).isDone();
         }
@@ -77,12 +79,71 @@ final class CallContextPropagationChannelTest {
         assertThat(channel.execute(original)).isDone();
         assertThat(captured.get()).as("empty context avoids copying request").isSameAs(original);
 
-        try (CallContextScope ignored =
-                CallContext.empty().with(ATTRIBUTION, "internal-cost-center").attach()) {
+        try (CallContextScope ignored = CallContext.empty()
+                .with(ATTRIBUTION_KEY, "internal-cost-center")
+                .attach()) {
             assertThat(channel.execute(original)).isDone();
         }
         assertThat(captured.get())
                 .as("absent allowlisted key avoids copying request")
                 .isSameAs(original);
+    }
+
+    @Test
+    void explicit_request_header_wins_case_insensitively_without_duplicating() {
+        AtomicReference<Request> captured = new AtomicReference<>();
+        EndpointChannel channel = CallContextPropagationChannel.create(
+                request -> {
+                    captured.set(request);
+                    return Futures.immediateFuture(new TestResponse());
+                },
+                ImmutableList.of(PRIORITY, ATTRIBUTION));
+
+        Request explicit = Request.builder()
+                .putHeaderParams("x-request-priority", "explicit-override")
+                .build();
+        try (CallContextScope ignored = CallContext.empty()
+                .with(PRIORITY_KEY, "from-context")
+                .with(ATTRIBUTION_KEY, "team-42")
+                .attach()) {
+            assertThat(channel.execute(explicit)).isDone();
+        }
+
+        assertThat(captured.get().headerParams().get("X-Request-Priority"))
+                .as("explicit request header wins case-insensitively without being duplicated")
+                .containsExactly("explicit-override");
+        assertThat(captured.get().headerParams().get("X-Attribution-Key"))
+                .as("other propagated headers are still added")
+                .containsExactly("team-42");
+    }
+
+    @Test
+    void isolates_throwing_propagator_without_failing_request_or_blocking_other_propagators() {
+        CallContext.Key<String> brokenKey = CallContext.Key.create("broken");
+        CallContext.HeaderPropagator broken = CallContext.HeaderPropagator.forHeader(
+                brokenKey,
+                "X-Broken",
+                _value -> {
+                    throw new IllegalStateException("encoder failure");
+                },
+                raw -> raw);
+
+        AtomicReference<Request> captured = new AtomicReference<>();
+        EndpointChannel channel = CallContextPropagationChannel.create(
+                request -> {
+                    captured.set(request);
+                    return Futures.immediateFuture(new TestResponse());
+                },
+                ImmutableList.of(broken, PRIORITY));
+
+        try (CallContextScope ignored = CallContext.empty()
+                .with(brokenKey, "bad")
+                .with(PRIORITY_KEY, "high")
+                .attach()) {
+            assertThat(channel.execute(Request.builder().build())).isDone();
+        }
+
+        assertThat(captured.get().headerParams().get("X-Broken")).isEmpty();
+        assertThat(captured.get().headerParams().get("X-Request-Priority")).containsExactly("high");
     }
 }

@@ -224,20 +224,28 @@ public final class DialogueClients {
         ReloadingFactory withDeadlineEnforcement(boolean deadlineEnforcementEnabled);
 
         /**
-         * Opts into propagating the given {@link CallContext.WireKey} on outbound requests sent by clients created from
-         * the returned factory. Multiple calls are additive. By default no custom {@link CallContext} keys are
-         * propagated.
+         * Opts into propagating {@link CallContext} values with the given {@link CallContext.HeaderPropagator} on
+         * outbound requests sent by clients created from the returned factory. Multiple calls are additive. By default
+         * no custom {@link CallContext} values are propagated.
          */
         @Beta
-        ReloadingFactory withPropagatedCallContextKey(CallContext.WireKey<?> key);
+        ReloadingFactory withCallContextPropagator(CallContext.HeaderPropagator propagator);
 
         /**
-         * Opts into propagating the given {@link CallContext.WireKey}s on outbound requests sent by clients created
-         * from the returned factory. Multiple calls are additive. By default no custom {@link CallContext} keys are
-         * propagated.
+         * Opts into propagating {@link CallContext} values with the given {@link CallContext.HeaderPropagator}s on
+         * outbound requests sent by clients created from the returned factory. Multiple calls are additive. By default
+         * no custom {@link CallContext} values are propagated.
          */
         @Beta
-        ReloadingFactory withPropagatedCallContextKeys(Iterable<? extends CallContext.WireKey<?>> keys);
+        ReloadingFactory withCallContextPropagators(Iterable<? extends CallContext.HeaderPropagator> propagators);
+
+        /**
+         * Returns a factory that propagates no custom {@link CallContext} values on outbound requests, clearing any
+         * propagators configured on this factory. Useful when creating clients for external or untrusted endpoints
+         * from a pre-configured factory.
+         */
+        @Beta
+        ReloadingFactory withoutCallContextPropagators();
 
         /**
          * Configures the maximum size of response bodies (i.e. headers and other parts of the response are not limited)

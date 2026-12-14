@@ -22,27 +22,33 @@ import com.palantir.callcontext.CallContext;
 import com.palantir.dialogue.EndpointChannel;
 import com.palantir.dialogue.Request;
 import com.palantir.dialogue.Response;
+import com.palantir.logsafe.SafeArg;
+import com.palantir.logsafe.logger.SafeLogger;
+import com.palantir.logsafe.logger.SafeLoggerFactory;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Encodes an allowlisted set of {@link CallContext.WireKey}s from {@link CallContext#current()} onto outbound
+ * Encodes an allowlisted set of {@link CallContext.HeaderPropagator}s from {@link CallContext#current()} onto outbound
  * requests.
  */
 final class CallContextPropagationChannel implements EndpointChannel {
 
-    private final EndpointChannel delegate;
-    private final ImmutableList<CallContext.WireKey<?>> keys;
+    private static final SafeLogger log = SafeLoggerFactory.get(CallContextPropagationChannel.class);
 
-    static EndpointChannel create(EndpointChannel delegate, ImmutableList<CallContext.WireKey<?>> keys) {
-        if (keys.isEmpty()) {
+    private final EndpointChannel delegate;
+    private final ImmutableList<CallContext.HeaderPropagator> propagators;
+
+    static EndpointChannel create(EndpointChannel delegate, ImmutableList<CallContext.HeaderPropagator> propagators) {
+        if (propagators.isEmpty()) {
             return delegate;
         }
-        return new CallContextPropagationChannel(delegate, keys);
+        return new CallContextPropagationChannel(delegate, propagators);
     }
 
-    private CallContextPropagationChannel(EndpointChannel delegate, ImmutableList<CallContext.WireKey<?>> keys) {
+    private CallContextPropagationChannel(
+            EndpointChannel delegate, ImmutableList<CallContext.HeaderPropagator> propagators) {
         this.delegate = delegate;
-        this.keys = keys;
+        this.propagators = propagators;
     }
 
     @Override
@@ -52,13 +58,22 @@ final class CallContextPropagationChannel implements EndpointChannel {
             return delegate.execute(request);
         }
         LazyRequestHeaderWriter writer = new LazyRequestHeaderWriter(request);
-        context.encodeToRequest(keys, writer, LazyRequestHeaderWriter::setHeader);
+        for (CallContext.HeaderPropagator propagator : propagators) {
+            try {
+                propagator.encode(context, writer, LazyRequestHeaderWriter::setHeader);
+            } catch (RuntimeException e) {
+                log.warn(
+                        "Failed to encode CallContext propagator '{}' onto outbound request",
+                        SafeArg.of("propagator", propagator.name()),
+                        e);
+            }
+        }
         return delegate.execute(writer.buildOrOriginal());
     }
 
     @Override
     public String toString() {
-        return "CallContextPropagationChannel{keys=" + keys + ", delegate=" + delegate + '}';
+        return "CallContextPropagationChannel{propagators=" + propagators + ", delegate=" + delegate + '}';
     }
 
     private static final class LazyRequestHeaderWriter {
@@ -71,6 +86,10 @@ final class CallContextPropagationChannel implements EndpointChannel {
         }
 
         void setHeader(String headerName, String headerValue) {
+            // Request.headerParams() uses String.CASE_INSENSITIVE_ORDER, so containsKey is case-insensitive.
+            if (original.headerParams().containsKey(headerName)) {
+                return;
+            }
             if (builder == null) {
                 builder = Request.builder().from(original);
             }

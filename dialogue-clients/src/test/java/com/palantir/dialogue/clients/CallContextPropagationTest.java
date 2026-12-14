@@ -18,16 +18,20 @@ package com.palantir.dialogue.clients;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.codahale.metrics.Meter;
 import com.google.common.collect.Iterables;
 import com.palantir.callcontext.CallContext;
 import com.palantir.callcontext.CallContextScope;
 import com.palantir.conjure.java.api.config.service.PartialServiceConfiguration;
+import com.palantir.conjure.java.api.config.service.ServiceConfiguration;
 import com.palantir.conjure.java.api.config.service.ServicesConfigBlock;
 import com.palantir.conjure.java.config.ssl.SslSocketFactories;
 import com.palantir.dialogue.TestConfigurations;
 import com.palantir.dialogue.clients.DialogueClients.ReloadingFactory;
 import com.palantir.dialogue.example.SampleServiceBlocking;
 import com.palantir.refreshable.Refreshable;
+import com.palantir.tritium.metrics.registry.DefaultTaggedMetricRegistry;
+import com.palantir.tritium.metrics.registry.TaggedMetricRegistry;
 import io.undertow.Undertow;
 import io.undertow.server.HttpServerExchange;
 import io.undertow.server.handlers.BlockingHandler;
@@ -43,17 +47,29 @@ import org.junit.jupiter.api.Test;
 
 final class CallContextPropagationTest {
 
-    // Simulates an internal library (e.g. request-priority) that only depends on call-context.
+    // Simulates an internal library (e.g. request-priority) that only depends on call-context and keeps its Key
+    // private.
     private enum RequestPriority {
         HIGH,
         NORMAL,
         BACKGROUND;
 
-        static final CallContext.WireKey<RequestPriority> KEY = CallContext.WireKey.create(
-                "request-priority",
+        private static final CallContext.Key<RequestPriority> KEY = CallContext.Key.create("request-priority");
+
+        static final CallContext.HeaderPropagator PROPAGATOR = CallContext.HeaderPropagator.forHeader(
+                KEY,
                 "X-Request-Priority",
                 priority -> priority.name().toLowerCase(Locale.ROOT),
                 RequestPriority::tryParse);
+
+        @Nullable
+        static RequestPriority get(CallContext context) {
+            return context.get(KEY);
+        }
+
+        CallContext attachTo(CallContext context) {
+            return context.with(KEY, this);
+        }
 
         @Nullable
         private static RequestPriority tryParse(String raw) {
@@ -66,8 +82,9 @@ final class CallContextPropagationTest {
     }
 
     // Simulates a sensitive value that should only be sent to explicitly opted-in downstreams.
-    private static final CallContext.WireKey<String> ATTRIBUTION_KEY =
-            CallContext.WireKey.create("attribution-key", "X-Attribution-Key", value -> value, raw -> raw);
+    private static final CallContext.Key<String> ATTRIBUTION_KEY = CallContext.Key.create("attribution-key");
+    private static final CallContext.HeaderPropagator ATTRIBUTION_PROPAGATOR =
+            CallContext.HeaderPropagator.forHeader(ATTRIBUTION_KEY, "X-Attribution-Key", value -> value, raw -> raw);
 
     private Undertow undertow;
     private ServicesConfigBlock scb;
@@ -100,7 +117,7 @@ final class CallContextPropagationTest {
     private void handleRequest(HttpServerExchange exchange) {
         CallContext inbound = CallContext.empty()
                 .decodeFromRequest(
-                        List.of(RequestPriority.KEY, ATTRIBUTION_KEY),
+                        List.of(RequestPriority.PROPAGATOR, ATTRIBUTION_PROPAGATOR),
                         exchange,
                         (req, header) -> req.getRequestHeaders().getFirst(header));
         receivedContext.set(inbound);
@@ -113,45 +130,98 @@ final class CallContextPropagationTest {
                 DialogueClients.create(Refreshable.only(scb)).withUserAgent(TestConfigurations.AGENT);
         SampleServiceBlocking client = factory.get(SampleServiceBlocking.class, "test-service");
 
-        try (CallContextScope ignored = CallContext.empty()
-                .with(RequestPriority.KEY, RequestPriority.HIGH)
+        try (CallContextScope ignored = RequestPriority.HIGH
+                .attachTo(CallContext.empty())
                 .with(ATTRIBUTION_KEY, "secret-cost-center")
                 .attach()) {
             client.voidToVoid();
         }
 
-        assertThat(receivedContext.get().get(RequestPriority.KEY)).isNull();
+        assertThat(RequestPriority.get(receivedContext.get())).isNull();
         assertThat(receivedContext.get().get(ATTRIBUTION_KEY)).isNull();
     }
 
     @Test
-    void propagates_only_opted_in_keys_and_decodes_on_server() {
+    void propagates_only_opted_in_propagators_and_supports_opt_out() {
         ReloadingFactory baseFactory =
                 DialogueClients.create(Refreshable.only(scb)).withUserAgent(TestConfigurations.AGENT);
 
         SampleServiceBlocking priorityOnlyClient = baseFactory
-                .withPropagatedCallContextKey(RequestPriority.KEY)
+                .withCallContextPropagator(RequestPriority.PROPAGATOR)
                 .get(SampleServiceBlocking.class, "test-service");
-        SampleServiceBlocking bothKeysClient = baseFactory
-                .withPropagatedCallContextKey(RequestPriority.KEY)
-                .withPropagatedCallContextKey(ATTRIBUTION_KEY)
-                .get(SampleServiceBlocking.class, "test-service");
+        ReloadingFactory bothKeysFactory = baseFactory
+                .withCallContextPropagator(RequestPriority.PROPAGATOR)
+                .withCallContextPropagator(ATTRIBUTION_PROPAGATOR);
+        SampleServiceBlocking bothKeysClient = bothKeysFactory.get(SampleServiceBlocking.class, "test-service");
+        SampleServiceBlocking optedOutClient =
+                bothKeysFactory.withoutCallContextPropagators().get(SampleServiceBlocking.class, "test-service");
 
-        try (CallContextScope ignored = CallContext.empty()
-                .with(RequestPriority.KEY, RequestPriority.BACKGROUND)
+        try (CallContextScope ignored = RequestPriority.BACKGROUND
+                .attachTo(CallContext.empty())
                 .with(ATTRIBUTION_KEY, "team-42")
                 .attach()) {
             priorityOnlyClient.voidToVoid();
-            assertThat(receivedContext.get().get(RequestPriority.KEY)).isEqualTo(RequestPriority.BACKGROUND);
+            assertThat(RequestPriority.get(receivedContext.get())).isEqualTo(RequestPriority.BACKGROUND);
             assertThat(receivedContext.get().get(ATTRIBUTION_KEY))
                     .as("non-opted-in sensitive key must not be sent")
                     .isNull();
 
             bothKeysClient.voidToVoid();
-            assertThat(receivedContext.get().get(RequestPriority.KEY)).isEqualTo(RequestPriority.BACKGROUND);
+            assertThat(RequestPriority.get(receivedContext.get())).isEqualTo(RequestPriority.BACKGROUND);
             assertThat(receivedContext.get().get(ATTRIBUTION_KEY))
                     .as("chained opt-in calls are additive")
                     .isEqualTo("team-42");
+
+            optedOutClient.voidToVoid();
+            assertThat(RequestPriority.get(receivedContext.get()))
+                    .as("withoutCallContextPropagators clears inherited propagators")
+                    .isNull();
+            assertThat(receivedContext.get().get(ATTRIBUTION_KEY)).isNull();
+        }
+    }
+
+    @Test
+    void deduplicates_propagators_for_channel_cache_reuse() {
+        TaggedMetricRegistry registry = new DefaultTaggedMetricRegistry();
+        ReloadingFactory baseFactory = DialogueClients.create(Refreshable.only(scb))
+                .withUserAgent(TestConfigurations.AGENT)
+                .withTaggedMetrics(registry);
+        ServiceConfiguration serviceConf = ServiceConfiguration.builder()
+                .security(TestConfigurations.SSL_CONFIG)
+                .addUris(getUri(undertow))
+                .build();
+
+        SampleServiceBlocking withDuplicate = baseFactory
+                .withCallContextPropagators(
+                        List.of(RequestPriority.PROPAGATOR, ATTRIBUTION_PROPAGATOR, RequestPriority.PROPAGATOR))
+                .getNonReloading(SampleServiceBlocking.class, serviceConf);
+        SampleServiceBlocking withoutDuplicate = baseFactory
+                .withCallContextPropagator(RequestPriority.PROPAGATOR)
+                .withCallContextPropagator(ATTRIBUTION_PROPAGATOR)
+                .getNonReloading(SampleServiceBlocking.class, serviceConf);
+
+        long channelCreations = registry.getMetrics().entrySet().stream()
+                .filter(entry -> entry.getKey().safeName().equals("dialogue.client.create")
+                        && "dialogue-channel-non-reloading"
+                                .equals(entry.getKey().safeTags().get("client-type"))
+                        && entry.getValue() instanceof Meter)
+                .mapToLong(entry -> ((Meter) entry.getValue()).getCount())
+                .sum();
+        assertThat(channelCreations)
+                .as("duplicate propagators share the same cached DialogueChannel")
+                .isEqualTo(1);
+
+        try (CallContextScope ignored = RequestPriority.HIGH
+                .attachTo(CallContext.empty())
+                .with(ATTRIBUTION_KEY, "team-42")
+                .attach()) {
+            withDuplicate.voidToVoid();
+            assertThat(RequestPriority.get(receivedContext.get())).isEqualTo(RequestPriority.HIGH);
+            assertThat(receivedContext.get().get(ATTRIBUTION_KEY)).isEqualTo("team-42");
+
+            withoutDuplicate.voidToVoid();
+            assertThat(RequestPriority.get(receivedContext.get())).isEqualTo(RequestPriority.HIGH);
+            assertThat(receivedContext.get().get(ATTRIBUTION_KEY)).isEqualTo("team-42");
         }
     }
 

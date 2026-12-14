@@ -62,6 +62,7 @@ import com.palantir.refreshable.Refreshable;
 import com.palantir.tritium.metrics.registry.TaggedMetricRegistry;
 import java.security.Provider;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -110,7 +111,7 @@ final class ReloadingClientFactory implements DialogueClients.ReloadingFactory {
                                 params.taggedMetrics())))
                 .factory(args -> ApacheHttpClientChannels.createSingleUri(args, apacheClient))
                 .deadlineEnforcement(params.deadlineEnforcement())
-                .propagateCallContextKeys(params.propagatedCallContextKeys());
+                .addCallContextPropagators(params.callContextPropagators());
         params.concurrencyLimiterExponentialRamp().ifPresent(builder::concurrencyLimiterExponentialRamp);
         return builder.build();
     }
@@ -171,7 +172,7 @@ final class ReloadingClientFactory implements DialogueClients.ReloadingFactory {
 
         Optional<Boolean> deadlineEnforcement();
 
-        ImmutableList<CallContext.WireKey<?>> propagatedCallContextKeys();
+        ImmutableList<CallContext.HeaderPropagator> callContextPropagators();
 
         OptionalInt concurrencyLimiterExponentialRamp();
     }
@@ -455,30 +456,35 @@ final class ReloadingClientFactory implements DialogueClients.ReloadingFactory {
     }
 
     @Override
-    public ReloadingFactory withPropagatedCallContextKey(CallContext.WireKey<?> key) {
-        Preconditions.checkNotNull(key, "key");
-        if (params.propagatedCallContextKeys().contains(key)) {
-            return this;
-        }
-        ImmutableList<CallContext.WireKey<?>> updated = ImmutableList.<CallContext.WireKey<?>>builder()
-                .addAll(params.propagatedCallContextKeys())
-                .add(key)
-                .build();
-        return new ReloadingClientFactory(params.withPropagatedCallContextKeys(updated), cache);
+    public ReloadingFactory withCallContextPropagator(CallContext.HeaderPropagator propagator) {
+        Preconditions.checkNotNull(propagator, "propagator");
+        return withCallContextPropagators(List.of(propagator));
     }
 
     @Override
-    public ReloadingFactory withPropagatedCallContextKeys(Iterable<? extends CallContext.WireKey<?>> keys) {
-        Preconditions.checkNotNull(keys, "keys");
-        ImmutableList.Builder<CallContext.WireKey<?>> updated =
-                ImmutableList.<CallContext.WireKey<?>>builder().addAll(params.propagatedCallContextKeys());
-        for (CallContext.WireKey<?> key : keys) {
-            Preconditions.checkNotNull(key, "key");
-            if (!params.propagatedCallContextKeys().contains(key)) {
-                updated.add(key);
+    public ReloadingFactory withCallContextPropagators(Iterable<? extends CallContext.HeaderPropagator> propagators) {
+        Preconditions.checkNotNull(propagators, "propagators");
+        List<CallContext.HeaderPropagator> merged = new ArrayList<>(params.callContextPropagators());
+        boolean changed = false;
+        for (CallContext.HeaderPropagator propagator : propagators) {
+            Preconditions.checkNotNull(propagator, "propagator");
+            if (!merged.contains(propagator)) {
+                merged.add(propagator);
+                changed = true;
             }
         }
-        return new ReloadingClientFactory(params.withPropagatedCallContextKeys(updated.build()), cache);
+        if (!changed) {
+            return this;
+        }
+        return new ReloadingClientFactory(params.withCallContextPropagators(ImmutableList.copyOf(merged)), cache);
+    }
+
+    @Override
+    public ReloadingFactory withoutCallContextPropagators() {
+        if (params.callContextPropagators().isEmpty()) {
+            return this;
+        }
+        return new ReloadingClientFactory(params.withCallContextPropagators(ImmutableList.of()), cache);
     }
 
     @Override

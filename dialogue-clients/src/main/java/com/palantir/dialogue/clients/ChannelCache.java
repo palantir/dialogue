@@ -142,7 +142,7 @@ final class ChannelCache {
                 .dnsRefreshInterval(reloadingParams.dnsRefreshInterval())
                 .dnsNodeDiscovery(overrideHostIndex.isEmpty() && reloadingParams.dnsNodeDiscovery())
                 .deadlineEnforcement(reloadingParams.deadlineEnforcement())
-                .propagatedCallContextKeys(reloadingParams.propagatedCallContextKeys())
+                .callContextPropagators(reloadingParams.callContextPropagators())
                 .concurrencyLimiterExponentialRamp(reloadingParams.concurrencyLimiterExponentialRamp())
                 .build());
     }
@@ -191,7 +191,7 @@ final class ChannelCache {
                         .mapToInt(OverrideHostIndex::index)
                         .findAny())
                 .deadlineEnforcement(channelCacheRequest.deadlineEnforcement())
-                .propagateCallContextKeys(channelCacheRequest.propagatedCallContextKeys());
+                .addCallContextPropagators(channelCacheRequest.callContextPropagators());
         channelCacheRequest.concurrencyLimiterExponentialRamp().ifPresent(builder::concurrencyLimiterExponentialRamp);
         return builder.build();
     }
@@ -291,7 +291,7 @@ final class ChannelCache {
 
         Optional<Boolean> deadlineEnforcement();
 
-        ImmutableList<CallContext.WireKey<?>> propagatedCallContextKeys();
+        ImmutableList<CallContext.HeaderPropagator> callContextPropagators();
 
         OptionalInt concurrencyLimiterExponentialRamp();
     }
