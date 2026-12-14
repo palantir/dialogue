@@ -50,6 +50,7 @@ final class NodeSelectionStrategyChannel implements LimitedChannel {
     private final TaggedMetricRegistry metrics;
     private final DialogueNodeselectionMetrics nodeSelectionMetrics;
     private final ImmutableList<LimitedChannel> channels;
+    private final boolean retryCustomQosOnOtherHosts;
 
     @SuppressWarnings("NullAway")
     private final LimitedChannel delegate =
@@ -63,7 +64,8 @@ final class NodeSelectionStrategyChannel implements LimitedChannel {
             Random random,
             Ticker tick,
             TaggedMetricRegistry metrics,
-            ImmutableList<LimitedChannel> channels) {
+            ImmutableList<LimitedChannel> channels,
+            boolean retryCustomQosOnOtherHosts) {
         this.strategySelector = strategySelector;
         this.channelName = channelName;
         this.random = random;
@@ -71,6 +73,7 @@ final class NodeSelectionStrategyChannel implements LimitedChannel {
         this.metrics = metrics;
         this.nodeSelectionMetrics = DialogueNodeselectionMetrics.of(metrics);
         this.channels = channels;
+        this.retryCustomQosOnOtherHosts = retryCustomQosOnOtherHosts;
         this.nodeSelectionStrategy.set(createNodeSelectionChannel(null, initialStrategy));
     }
 
@@ -108,7 +111,8 @@ final class NodeSelectionStrategyChannel implements LimitedChannel {
                 cf.random(),
                 cf.ticker(),
                 cf.clientConf().taggedMetricRegistry(),
-                channels);
+                channels,
+                cf.retryCustomQosOnOtherHosts());
     }
 
     @Override
@@ -163,7 +167,8 @@ final class NodeSelectionStrategyChannel implements LimitedChannel {
                 // When people ask for 'ROUND_ROBIN', they usually just want something to load balance better.
                 // We used to have a naive RoundRobinChannel, then tried RandomSelection and now use this heuristic:
                 return channelBuilder
-                        .channel(new BalancedNodeSelectionStrategyChannel(channels, random, tick, metrics, channelName))
+                        .channel(new BalancedNodeSelectionStrategyChannel(
+                                channels, random, tick, metrics, channelName, retryCustomQosOnOtherHosts))
                         .build();
             }
             case UNKNOWN -> {}

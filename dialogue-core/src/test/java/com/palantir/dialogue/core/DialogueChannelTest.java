@@ -39,6 +39,9 @@ import com.google.common.util.concurrent.SettableFuture;
 import com.palantir.conjure.java.api.config.service.ServiceConfiguration;
 import com.palantir.conjure.java.api.config.service.UserAgent;
 import com.palantir.conjure.java.api.config.ssl.SslConfiguration;
+import com.palantir.conjure.java.api.errors.QosReason;
+import com.palantir.conjure.java.api.errors.QosReason.DueTo;
+import com.palantir.conjure.java.api.errors.QosReasons;
 import com.palantir.conjure.java.client.config.ClientConfiguration;
 import com.palantir.conjure.java.client.config.ClientConfigurations;
 import com.palantir.conjure.java.client.config.NodeSelectionStrategy;
@@ -50,6 +53,7 @@ import com.palantir.dialogue.RequestBody;
 import com.palantir.dialogue.Response;
 import com.palantir.dialogue.TestEndpoint;
 import com.palantir.dialogue.TestResponse;
+import com.palantir.dialogue.TestResponseQosEncoder;
 import com.palantir.dialogue.TypeMarker;
 import com.palantir.dialogue.core.DialogueClientMetrics.RequestRetryDiagnosticRequests_Result;
 import com.palantir.dialogue.core.DialogueClientMetrics.RequestRetryDiagnosticRetries_Result;
@@ -69,6 +73,7 @@ import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.nio.file.Paths;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -78,6 +83,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import org.assertj.core.data.Percentage;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
@@ -706,6 +712,73 @@ public final class DialogueChannelTest {
         response = Futures.getDone(channel.execute(endpoint, request));
         assertThat(response.getFirstHeader(uriHeader)).hasValue(expectedUri);
     }
+
+    @Test
+    void retry_after_custom_qos_avoids_the_host_that_sent_it_when_enabled() {
+        assertThat(callsWithOneCustomQosHost(builder -> builder.retryCustomQosOnOtherHosts(true)))
+                .allSatisfy(call -> {
+                    assertThat(call.code()).isEqualTo(200);
+                    assertThat(call.rejections())
+                            .as("the call should not be retried on the host that rejected it")
+                            .isLessThanOrEqualTo(1);
+                });
+    }
+
+    @Test
+    void retry_after_custom_qos_can_return_to_the_host_that_sent_it_by_default() {
+        assertThat(callsWithOneCustomQosHost(builder -> builder))
+                .as("without opting in, some call should be retried on the host that rejected it")
+                .anySatisfy(call -> assertThat(call.rejections()).isGreaterThan(1));
+    }
+
+    /** Makes 100 calls to two hosts, one of which rejects every request with a custom QoS response. */
+    private List<CustomQosCall> callsWithOneCustomQosHost(UnaryOperator<DialogueChannel.Builder> configure) {
+        String rejectingUri = "http://localhost";
+        AtomicInteger rejections = new AtomicInteger();
+        DialogueChannelFactory factory = args -> {
+            Channel hostChannel = Mockito.mock(Channel.class);
+            lenient().when(hostChannel.execute(eq(endpoint), any())).thenAnswer((Answer<ListenableFuture<Response>>)
+                    _invocation -> {
+                        if (!args.uri().equals(rejectingUri)) {
+                            return Futures.immediateFuture(new TestResponse().code(200));
+                        }
+                        rejections.incrementAndGet();
+                        TestResponse rejection = new TestResponse().code(429);
+                        QosReasons.encodeToResponse(
+                                QosReason.builder()
+                                        .reason("per-user-quota")
+                                        .dueTo(DueTo.CUSTOM)
+                                        .build(),
+                                rejection,
+                                TestResponseQosEncoder.INSTANCE);
+                        return Futures.immediateFuture(rejection);
+                    });
+            return hostChannel;
+        };
+        channel = configure
+                .apply(DialogueChannel.builder()
+                        .channelName("my-channel")
+                        .clientConfiguration(ClientConfiguration.builder()
+                                .from(stubConfig)
+                                .uris(ImmutableList.of(rejectingUri, "http://localhost2"))
+                                .backoffSlotSize(Duration.ZERO)
+                                .build())
+                        .factory(factory)
+                        .random(new Random(1L)))
+                .build();
+
+        List<CustomQosCall> calls = new ArrayList<>();
+        for (int i = 0; i < 100; i++) {
+            rejections.set(0);
+            try (Response result = Futures.getUnchecked(
+                    channel.execute(endpoint, Request.builder().build()))) {
+                calls.add(new CustomQosCall(result.code(), rejections.get()));
+            }
+        }
+        return calls;
+    }
+
+    private record CustomQosCall(int code, int rejections) {}
 
     private Request createRequestWithAddExecutedOnAttachment() {
         Request newRequest = Request.builder().build();

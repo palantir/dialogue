@@ -55,7 +55,7 @@ final class BalancedScoreTracker {
 
     private static final Comparator<ScoreSnapshot> BY_SCORE = Comparator.comparingInt(ScoreSnapshot::getScore);
     private static final Duration FAILURE_MEMORY = Duration.ofSeconds(30);
-    private static final double FAILURE_WEIGHT = 10;
+    static final double FAILURE_WEIGHT = 10;
 
     private final ImmutableList<ChannelScoreInfo> channelStats;
     private final Random random;
