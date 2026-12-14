@@ -46,8 +46,8 @@ class DeadlineAdvertisementChannelTest {
         try (CloseableTracer tracer = CloseableTracer.startSpan("test")) {
             Duration readTimeout = Duration.ofSeconds(1);
             List<Request> requests = new ArrayList<>();
-            DeadlineAdvertisementChannel.Delegate delegate = (_endpoint, request) -> {
-                requests.add(request.build());
+            Channel delegate = (_endpoint, request) -> {
+                requests.add(request);
                 return Futures.immediateCancelledFuture();
             };
             Channel channel = DeadlineAdvertisementChannel.create(delegate, readTimeout);
@@ -73,8 +73,8 @@ class DeadlineAdvertisementChannelTest {
         try (CloseableTracer tracer = CloseableTracer.startSpan("test")) {
             Duration readTimeout = Duration.ofSeconds(10);
             List<Request> requests = new ArrayList<>();
-            DeadlineAdvertisementChannel.Delegate delegate = (_endpoint, request) -> {
-                requests.add(request.build());
+            Channel delegate = (_endpoint, request) -> {
+                requests.add(request);
                 return Futures.immediateCancelledFuture();
             };
 
@@ -106,8 +106,8 @@ class DeadlineAdvertisementChannelTest {
         try (CloseableTracer tracer = CloseableTracer.startSpan("test")) {
             Duration readTimeout = Duration.ZERO;
             List<Request> requests = new ArrayList<>();
-            DeadlineAdvertisementChannel.Delegate delegate = (_endpoint, request) -> {
-                requests.add(request.build());
+            Channel delegate = (_endpoint, request) -> {
+                requests.add(request);
                 return Futures.immediateCancelledFuture();
             };
             Channel channel = DeadlineAdvertisementChannel.create(delegate, readTimeout);
@@ -132,8 +132,8 @@ class DeadlineAdvertisementChannelTest {
         try (CloseableTracer tracer = CloseableTracer.startSpan("test")) {
             Duration readTimeout = Duration.ofSeconds(10);
             List<Request> requests = new ArrayList<>();
-            DeadlineAdvertisementChannel.Delegate delegate = (_endpoint, request) -> {
-                requests.add(request.build());
+            Channel delegate = (_endpoint, request) -> {
+                requests.add(request);
                 return Futures.immediateCancelledFuture();
             };
 
@@ -157,8 +157,8 @@ class DeadlineAdvertisementChannelTest {
         try (CloseableTracer tracer = CloseableTracer.startSpan("test")) {
             Duration readTimeout = Duration.ofSeconds(10);
             List<Request> requests = new ArrayList<>();
-            DeadlineAdvertisementChannel.Delegate delegate = (_endpoint, request) -> {
-                requests.add(request.build());
+            Channel delegate = (_endpoint, request) -> {
+                requests.add(request);
                 return Futures.immediateCancelledFuture();
             };
 
@@ -181,8 +181,8 @@ class DeadlineAdvertisementChannelTest {
         Duration readTimeout = Duration.ofMinutes(1);
 
         List<Request> requests = new ArrayList<>();
-        DeadlineAdvertisementChannel.Delegate delegate = (_endpoint, request) -> {
-            requests.add(request.build());
+        Channel delegate = (_endpoint, request) -> {
+            requests.add(request);
             return Futures.immediateCancelledFuture();
         };
         Channel channel = DeadlineAdvertisementChannel.create(delegate, readTimeout);
@@ -199,8 +199,8 @@ class DeadlineAdvertisementChannelTest {
         Duration readTimeout = Duration.ofMinutes(1);
 
         List<Request> requests = new ArrayList<>();
-        DeadlineAdvertisementChannel.Delegate delegate = (_endpoint, request) -> {
-            requests.add(request.build());
+        Channel delegate = (_endpoint, request) -> {
+            requests.add(request);
             return Futures.immediateCancelledFuture();
         };
         Channel channel = DeadlineAdvertisementChannel.create(delegate, readTimeout, Optional.of(true));
@@ -217,8 +217,8 @@ class DeadlineAdvertisementChannelTest {
         Duration readTimeout = Duration.ofMinutes(1);
 
         List<Request> requests = new ArrayList<>();
-        DeadlineAdvertisementChannel.Delegate delegate = (_endpoint, request) -> {
-            requests.add(request.build());
+        Channel delegate = (_endpoint, request) -> {
+            requests.add(request);
             return Futures.immediateCancelledFuture();
         };
         Channel channel = DeadlineAdvertisementChannel.create(delegate, readTimeout, Optional.of(false));
@@ -236,8 +236,7 @@ class DeadlineAdvertisementChannelTest {
         TestResponse deadlineResponse =
                 new TestResponse().code(400).withHeader(DeadlinesHttpHeaders.DEADLINE_EXPIRED_REASON, "external");
 
-        DeadlineAdvertisementChannel.Delegate delegate =
-                (_endpoint, _request) -> Futures.immediateFuture(deadlineResponse);
+        Channel delegate = (_endpoint, _request) -> Futures.immediateFuture(deadlineResponse);
         Channel channel = DeadlineAdvertisementChannel.create(delegate, readTimeout);
 
         ListenableFuture<Response> response =
@@ -254,8 +253,7 @@ class DeadlineAdvertisementChannelTest {
         TestResponse deadlineResponse =
                 new TestResponse().code(500).withHeader(DeadlinesHttpHeaders.DEADLINE_EXPIRED_REASON, "internal");
 
-        DeadlineAdvertisementChannel.Delegate delegate =
-                (_endpoint, _request) -> Futures.immediateFuture(deadlineResponse);
+        Channel delegate = (_endpoint, _request) -> Futures.immediateFuture(deadlineResponse);
         Channel channel = DeadlineAdvertisementChannel.create(delegate, readTimeout);
 
         ListenableFuture<Response> response =
@@ -272,8 +270,7 @@ class DeadlineAdvertisementChannelTest {
         Duration readTimeout = Duration.ofSeconds(1);
         TestResponse normalResponse = new TestResponse().code(200);
 
-        DeadlineAdvertisementChannel.Delegate delegate =
-                (_endpoint, _request) -> Futures.immediateFuture(normalResponse);
+        Channel delegate = (_endpoint, _request) -> Futures.immediateFuture(normalResponse);
         Channel channel = DeadlineAdvertisementChannel.create(delegate, readTimeout);
 
         ListenableFuture<Response> response =

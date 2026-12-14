@@ -294,10 +294,10 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
                                 .build());
                 channel = RetryOtherValidatingChannel.create(cf, channel);
                 channel = HostMetricsChannel.create(cf, channel, targetUri.uri());
-                TraceEnrichingChannel tracing =
+                channel =
                         new TraceEnrichingChannel(channel, DialogueTracing.tracingTags(cf, uriIndexForInstrumentation));
                 channel = DeadlineAdvertisementChannel.create(
-                        tracing, cf.clientConf().readTimeout(), cf.deadlineEnforcement());
+                        channel, cf.clientConf().readTimeout(), cf.deadlineEnforcement());
 
                 ChannelState channelState = state.get(targetUri);
                 Preconditions.checkNotNull(channelState, "no ChannelState exists for this TargetUri");

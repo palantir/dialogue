@@ -35,7 +35,7 @@ import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
 /** A channel that adds Zipkin compatible tracing headers. */
-final class TraceEnrichingChannel implements DeadlineAdvertisementChannel.Delegate {
+final class TraceEnrichingChannel implements Channel {
     private static final String OPERATION = "Dialogue-http-request";
     private final NeverThrowChannel delegate; // important to ensure the span is definitely completed!
     private final TagTranslator<Response> responseTranslator;
@@ -48,7 +48,7 @@ final class TraceEnrichingChannel implements DeadlineAdvertisementChannel.Delega
     }
 
     @Override
-    public ListenableFuture<Response> execute(Endpoint endpoint, Request.Builder request) {
+    public ListenableFuture<Response> execute(Endpoint endpoint, Request request) {
         if (Tracer.hasUnobservableTrace()) {
             // in the vast majority of cases, we're not actually sampling span information at all, so we might as
             // well save the CPU cycles of creating a DetachedSpan and just send the headers.
@@ -57,7 +57,7 @@ final class TraceEnrichingChannel implements DeadlineAdvertisementChannel.Delega
         return executeSampled(endpoint, request);
     }
 
-    private ListenableFuture<Response> executeSampled(Endpoint endpoint, Request.Builder request) {
+    private ListenableFuture<Response> executeSampled(Endpoint endpoint, Request request) {
         DetachedSpan span = DetachedSpan.start(OPERATION, SpanType.CLIENT_OUTGOING);
         // n.b. This span is required to apply tracing thread state to an initial request. Otherwise if there is
         // no active trace, the detached span would not be associated with work initiated by delegateFactory.
@@ -81,9 +81,10 @@ final class TraceEnrichingChannel implements DeadlineAdvertisementChannel.Delega
         }
     }
 
-    private ListenableFuture<Response> executeInternal(Endpoint endpoint, Request.Builder request) {
-        Tracers.addTracingHeaders(request, RequestTracingHeadersEnrichingFunction.INSTANCE);
-        return delegate.execute(endpoint, request.build());
+    private ListenableFuture<Response> executeInternal(Endpoint endpoint, Request request) {
+        Request.Builder requestBuilder = Request.builder().from(request);
+        Tracers.addTracingHeaders(requestBuilder, RequestTracingHeadersEnrichingFunction.INSTANCE);
+        return delegate.execute(endpoint, requestBuilder.build());
     }
 
     @Override
