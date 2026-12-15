@@ -35,6 +35,7 @@ import java.io.InputStream;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import org.slf4j.Logger;
@@ -191,14 +192,23 @@ final class SimulationServer implements Channel {
         private Predicate<Endpoint> predicate = _endpoint -> true;
         private Function<SimulationServer, Response> responseFunction;
         private ResponseTimeFunction responseTimeFunction;
+        private BiFunction<Endpoint, Request, ListenableFuture<Response>> forwardToClient;
 
         public Optional<ListenableFuture<Response>> maybeExecute(
-                SimulationServer server, Endpoint endpoint, Request _request) {
+                SimulationServer server, Endpoint endpoint, Request request) {
             if (predicate != null && !predicate.test(endpoint)) {
                 return Optional.empty();
             }
 
             Duration responseTime = responseTimeFunction.getResponseTime(server);
+            // If we call another client instead, return that client's response
+            if (forwardToClient != null) {
+                return Optional.of(Futures.transform(
+                        forwardToClient.apply(endpoint, request),
+                        response -> wrapWithCloseInstrumentation(response, server),
+                        DialogueFutures.safeDirectExecutor()));
+            }
+
             return Optional.of(server.simulation
                     .scheduler()
                     .schedule(
@@ -227,10 +237,22 @@ final class SimulationServer implements Channel {
             this.responseTimeFunction = func;
             return this;
         }
+
+        @Override
+        public HandlerBuilder1 forwardTo(BiFunction<Endpoint, Request, ListenableFuture<Response>> func) {
+            this.forwardToClient = func;
+            return this;
+        }
     }
 
     public interface HandlerBuilder0 {
         HandlerBuilder0 endpoint(Endpoint endpoint);
+
+        HandlerBuilder1 forwardTo(BiFunction<Endpoint, Request, ListenableFuture<Response>> func);
+
+        default HandlerBuilder1 forwardTo(Channel forwardToClient) {
+            return forwardTo((BiFunction<Endpoint, Request, ListenableFuture<Response>>) forwardToClient::execute);
+        }
 
         HandlerBuilder1 response(Function<SimulationServer, Response> func);
 

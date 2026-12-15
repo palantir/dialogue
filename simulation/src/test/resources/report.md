@@ -317,6 +317,42 @@ UNLIMITED_ROUND_ROBIN                       300     4734.6          4.7       1.
 UNLIMITED_ROUND_ROBIN                       400     4738.8          3.8       1.2
 UNLIMITED_ROUND_ROBIN                       500     4732.8          3.8       0.9
 
+                 multipleHops[CONCURRENCY_LIMITER_PIN_UNTIL_ERROR].txt:	success=100.0%	client_mean=PT0.6S         	server_cpu=PT13.2S        	client_received=11/11	server_resps=22	codes={200=11}
+client=0 endpoint	client_mean=PT0.6S         
+client=1 endpoint	client_mean=PT0.6S         
+client=2 endpoint	client_mean=PT0S           
+client=3 endpoint	client_mean=PT0.6S         
+client=4 endpoint	client_mean=PT0.6S         
+client=5 endpoint	client_mean=PT0S           
+client=6 endpoint	client_mean=PT0.6S         
+client=7 endpoint	client_mean=PT0.6S         
+client=8 endpoint	client_mean=PT0.6S         
+client=9 endpoint	client_mean=PT0.6S         
+
+                     multipleHops[CONCURRENCY_LIMITER_ROUND_ROBIN].txt:	success=100.0%	client_mean=PT0.6S         	server_cpu=PT13.2S        	client_received=11/11	server_resps=22	codes={200=11}
+client=0 endpoint	client_mean=PT0.6S         
+client=1 endpoint	client_mean=PT0.6S         
+client=2 endpoint	client_mean=PT0S           
+client=3 endpoint	client_mean=PT0.6S         
+client=4 endpoint	client_mean=PT0.6S         
+client=5 endpoint	client_mean=PT0S           
+client=6 endpoint	client_mean=PT0.6S         
+client=7 endpoint	client_mean=PT0.6S         
+client=8 endpoint	client_mean=PT0.6S         
+client=9 endpoint	client_mean=PT0.6S         
+
+                               multipleHops[UNLIMITED_ROUND_ROBIN].txt:	success=100.0%	client_mean=PT0.6S         	server_cpu=PT13.2S        	client_received=11/11	server_resps=22	codes={200=11}
+client=0 endpoint	client_mean=PT0.6S         
+client=1 endpoint	client_mean=PT0.6S         
+client=2 endpoint	client_mean=PT0S           
+client=3 endpoint	client_mean=PT0.6S         
+client=4 endpoint	client_mean=PT0.6S         
+client=5 endpoint	client_mean=PT0S           
+client=6 endpoint	client_mean=PT0.6S         
+client=7 endpoint	client_mean=PT0.6S         
+client=8 endpoint	client_mean=PT0.6S         
+client=9 endpoint	client_mean=PT0.6S         
+
                 one_big_spike[CONCURRENCY_LIMITER_PIN_UNTIL_ERROR].txt:	success=100.0%	client_mean=PT2.667606696S 	server_cpu=PT2M30S        	client_received=1000/1000	server_resps=1000	codes={200=1000}
 client=0 endpoint	client_mean=PT2.667606696S 
 
@@ -818,6 +854,21 @@ client=9 endpoint	client_mean=PT0.000001S
 ## `load_sweep_exponential_ramp`
 <table><tr><th>develop</th><th>current</th></tr>
 <tr><td><image width=400 src="https://media.githubusercontent.com/media/palantir/dialogue/develop/simulation/src/test/resources/load_sweep_exponential_ramp.png" /></td><td><image width=400 src="load_sweep_exponential_ramp.png" /></td></tr></table>
+
+
+## `multipleHops[CONCURRENCY_LIMITER_PIN_UNTIL_ERROR]`
+<table><tr><th>develop</th><th>current</th></tr>
+<tr><td><image width=400 src="https://media.githubusercontent.com/media/palantir/dialogue/develop/simulation/src/test/resources/multipleHops[CONCURRENCY_LIMITER_PIN_UNTIL_ERROR].png" /></td><td><image width=400 src="multipleHops[CONCURRENCY_LIMITER_PIN_UNTIL_ERROR].png" /></td></tr></table>
+
+
+## `multipleHops[CONCURRENCY_LIMITER_ROUND_ROBIN]`
+<table><tr><th>develop</th><th>current</th></tr>
+<tr><td><image width=400 src="https://media.githubusercontent.com/media/palantir/dialogue/develop/simulation/src/test/resources/multipleHops[CONCURRENCY_LIMITER_ROUND_ROBIN].png" /></td><td><image width=400 src="multipleHops[CONCURRENCY_LIMITER_ROUND_ROBIN].png" /></td></tr></table>
+
+
+## `multipleHops[UNLIMITED_ROUND_ROBIN]`
+<table><tr><th>develop</th><th>current</th></tr>
+<tr><td><image width=400 src="https://media.githubusercontent.com/media/palantir/dialogue/develop/simulation/src/test/resources/multipleHops[UNLIMITED_ROUND_ROBIN].png" /></td><td><image width=400 src="multipleHops[UNLIMITED_ROUND_ROBIN].png" /></td></tr></table>
 
 
 ## `one_big_spike[CONCURRENCY_LIMITER_PIN_UNTIL_ERROR]`

@@ -117,6 +117,33 @@ final class SimulationTest {
     private Benchmark.BenchmarkResult result;
 
     @SimulationCase
+    public void multipleHops(Strategy strategy) {
+        Supplier<Map<String, SimulationServer>> cServers = servers(SimulationServer.builder()
+                .serverName("C")
+                .simulation(simulation)
+                .handler(h -> h.response(200).responseTime(Duration.ofMillis(600)))
+                .build());
+
+        // Goal: Get Server B's client to call server C
+        Channel bClient = strategy.getChannel(simulation, cServers);
+
+        servers = servers(SimulationServer.builder()
+                .serverName("B")
+                .simulation(simulation)
+                .handler(h -> h.forwardTo(bClient).responseTime(Duration.ofMillis(600)))
+                .build());
+
+        st = strategy;
+        result = Benchmark.builder()
+                .simulation(simulation)
+                .requestsPerSecond(11)
+                .sendUntil(Duration.ofSeconds(1))
+                .clients(10, _i -> strategy.getChannel(simulation, servers))
+                .abortAfter(Duration.ofHours(1))
+                .run();
+    }
+
+    @SimulationCase
     public void simplest_possible_case(Strategy strategy) {
         // real servers don't scale like this - see later tests
         servers = servers(
