@@ -23,6 +23,7 @@ import com.google.common.io.Closer;
 import com.google.common.net.HostAndPort;
 import com.palantir.conjure.java.api.config.service.BasicCredentials;
 import com.palantir.conjure.java.api.config.service.TlsKeyExchangeMode;
+import com.palantir.conjure.java.api.config.service.UserAgents;
 import com.palantir.conjure.java.client.config.CipherSuites;
 import com.palantir.conjure.java.client.config.ClientConfiguration;
 import com.palantir.conjure.java.client.config.TlsKeyExchangeModes;
@@ -410,6 +411,8 @@ public final class ApacheHttpClientChannels {
 
         private Optional<ProxyAuthorizationProvider> proxyAuthorization = Optional.empty();
 
+        private Optional<String> proxyUserAgent = Optional.empty();
+
         private ClientBuilder() {}
 
         public ClientBuilder clientConfiguration(ClientConfiguration value) {
@@ -456,6 +459,15 @@ public final class ApacheHttpClientChannels {
         public ClientBuilder proxyAuthorization(ProxyAuthorizationProvider value) {
             this.proxyAuthorization =
                     Optional.of(Preconditions.checkNotNull(value, "ProxyAuthorizationProvider is required"));
+            return this;
+        }
+
+        /**
+         * Sets the {@code User-Agent} sent on CONNECT requests to an HTTP(S) proxy. Defaults to
+         * {@link ClientConfiguration#userAgent()}.
+         */
+        public ClientBuilder proxyUserAgent(String value) {
+            this.proxyUserAgent = Optional.of(Preconditions.checkNotNull(value, "proxyUserAgent is required"));
             return this;
         }
 
@@ -582,6 +594,7 @@ public final class ApacheHttpClientChannels {
                             .setDefaultAuthSchemeRegistry(RegistryBuilder.<AuthSchemeFactory>create()
                                     .register(StandardAuthScheme.BASIC, BasicSchemeFactory.INSTANCE)
                                     .build()));
+            proxyUserAgent.or(() -> conf.userAgent().map(UserAgents::format)).ifPresent(builder::setUserAgent);
 
             CloseableHttpClient apacheClient = builder.build();
             ScheduledFuture<?> connectionEvictorFuture =
