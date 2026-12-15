@@ -205,7 +205,12 @@ final class SimulationServer implements Channel {
             if (forwardToClient != null) {
                 return Optional.of(Futures.transform(
                         forwardToClient.apply(endpoint, request),
-                        response -> wrapWithCloseInstrumentation(response, server),
+                        response -> {
+                            response.close();
+                            TestResponse returnResponse = new TestResponse().code(response.code());
+                            response.headers().forEach(returnResponse::withHeader);
+                            return wrapWithCloseInstrumentation(returnResponse, server);
+                        },
                         DialogueFutures.safeDirectExecutor()));
             }
 
