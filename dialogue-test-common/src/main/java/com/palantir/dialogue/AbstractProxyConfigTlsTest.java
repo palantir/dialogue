@@ -23,6 +23,7 @@ import com.google.common.collect.Iterables;
 import com.google.common.io.ByteStreams;
 import com.google.common.util.concurrent.Uninterruptibles;
 import com.palantir.conjure.java.api.config.service.BasicCredentials;
+import com.palantir.conjure.java.api.config.service.UserAgent;
 import com.palantir.conjure.java.client.config.ClientConfiguration;
 import com.palantir.conjure.java.client.config.HttpsProxies;
 import com.palantir.conjure.java.config.ssl.SslSocketFactories;
@@ -231,7 +232,16 @@ public abstract class AbstractProxyConfigTlsTest {
     }
 
     @Test
-    public void testConnectSendsConfiguredUserAgent() throws Exception {
+    public void testConnectSendsConfiguredUserAgent_httpProxy() throws Exception {
+        testConnectSendsConfiguredUserAgent(createProxySelector("localhost", proxyPort, false));
+    }
+
+    @Test
+    public void testConnectSendsConfiguredUserAgent_httpsProxy() throws Exception {
+        testConnectSendsConfiguredUserAgent(createProxySelector("localhost", httpsProxyPort, true));
+    }
+
+    private void testConnectSendsConfiguredUserAgent(ProxySelector proxySelector) throws Exception {
         List<String> connectUserAgents = new CopyOnWriteArrayList<>();
         proxyHandler = exchange -> {
             connectUserAgents.add(exchange.getRequestHeaders().getFirst(Headers.USER_AGENT));
@@ -241,7 +251,8 @@ public abstract class AbstractProxyConfigTlsTest {
 
         ClientConfiguration proxiedConfig = ClientConfiguration.builder()
                 .from(TestConfigurations.create("https://localhost:" + serverPort))
-                .proxy(createProxySelector("localhost", proxyPort, false))
+                .userAgent(UserAgent.of(UserAgent.Agent.of("my-service", "1.2.3")))
+                .proxy(proxySelector)
                 .build();
         Channel proxiedChannel = create(proxiedConfig);
 
@@ -250,7 +261,7 @@ public abstract class AbstractProxyConfigTlsTest {
                 .get()) {
             assertThat(response.code()).isEqualTo(200);
         }
-        assertThat(connectUserAgents).containsExactly("test/0.0.1");
+        assertThat(connectUserAgents).containsExactly("my-service/1.2.3");
     }
 
     private static ProxySelector createProxySelector(String host, int port, boolean httpsProxy) {
