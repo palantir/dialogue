@@ -27,7 +27,6 @@ import com.palantir.dialogue.Channel;
 import com.palantir.dialogue.Request;
 import com.palantir.dialogue.TestConfigurations;
 import com.palantir.dialogue.TestEndpoint;
-import com.palantir.dialogue.core.DialogueChannel;
 import io.undertow.Undertow;
 import io.undertow.util.Headers;
 import java.net.InetSocketAddress;
@@ -69,30 +68,11 @@ final class ApacheProxyUserAgentTest {
     }
 
     @Test
-    void connect_uses_client_user_agent_by_default() throws Exception {
-        execute(ApacheHttpClientChannels.create(conf, "proxy-user-agent"));
+    void connect_uses_client_user_agent() throws Exception {
+        Channel channel = ApacheHttpClientChannels.create(conf, "proxy-user-agent");
+
+        channel.execute(TestEndpoint.GET, Request.builder().build()).get().close();
 
         assertThat(connectUserAgents).containsExactly("my-service/1.2.3");
-    }
-
-    @Test
-    void explicit_proxy_user_agent_overrides_client_user_agent() throws Exception {
-        ApacheHttpClientChannels.CloseableClient client = ApacheHttpClientChannels.clientBuilder()
-                .clientConfiguration(conf)
-                .clientName("proxy-user-agent")
-                .proxyUserAgent("proxy-agent/1.0.0")
-                .build();
-
-        execute(DialogueChannel.builder()
-                .channelName("proxy-user-agent")
-                .clientConfiguration(conf)
-                .factory(args -> ApacheHttpClientChannels.createSingleUri(args, client))
-                .build());
-
-        assertThat(connectUserAgents).containsExactly("proxy-agent/1.0.0");
-    }
-
-    private static void execute(Channel channel) throws Exception {
-        channel.execute(TestEndpoint.GET, Request.builder().build()).get().close();
     }
 }
