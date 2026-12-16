@@ -43,6 +43,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.SSLContext;
 import org.junit.jupiter.api.AfterEach;
@@ -227,6 +228,29 @@ public abstract class AbstractProxyConfigTlsTest {
             assertThat(response.code()).isEqualTo(200);
             assertThat(response.body()).hasContent("proxyServer");
         }
+    }
+
+    @Test
+    public void testConnectSendsConfiguredUserAgent() throws Exception {
+        List<String> connectUserAgents = new CopyOnWriteArrayList<>();
+        proxyHandler = exchange -> {
+            connectUserAgents.add(exchange.getRequestHeaders().getFirst(Headers.USER_AGENT));
+            new ConnectHandler(ResponseCodeHandler.HANDLE_500).handleRequest(exchange);
+        };
+        serverHandler = exchange -> exchange.getResponseSender().send("server");
+
+        ClientConfiguration proxiedConfig = ClientConfiguration.builder()
+                .from(TestConfigurations.create("https://localhost:" + serverPort))
+                .proxy(createProxySelector("localhost", proxyPort, false))
+                .build();
+        Channel proxiedChannel = create(proxiedConfig);
+
+        try (Response response = proxiedChannel
+                .execute(TestEndpoint.GET, Request.builder().build())
+                .get()) {
+            assertThat(response.code()).isEqualTo(200);
+        }
+        assertThat(connectUserAgents).containsExactly("test/0.0.1");
     }
 
     private static ProxySelector createProxySelector(String host, int port, boolean httpsProxy) {
