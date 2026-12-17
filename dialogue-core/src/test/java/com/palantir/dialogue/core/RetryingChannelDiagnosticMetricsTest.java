@@ -17,6 +17,7 @@
 package com.palantir.dialogue.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -25,9 +26,12 @@ import static org.mockito.Mockito.when;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
+import com.palantir.callcontext.CallContextScope;
+import com.palantir.callcontext.RetryContext;
 import com.palantir.conjure.java.client.config.ClientConfiguration;
 import com.palantir.dialogue.EndpointChannel;
 import com.palantir.dialogue.Request;
+import com.palantir.dialogue.RequestBody;
 import com.palantir.dialogue.Response;
 import com.palantir.dialogue.TestEndpoint;
 import com.palantir.dialogue.TestResponse;
@@ -38,6 +42,7 @@ import com.palantir.logsafe.SafeLoggable;
 import com.palantir.tritium.metrics.registry.DefaultTaggedMetricRegistry;
 import com.palantir.tritium.metrics.registry.TaggedMetricRegistry;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
@@ -199,6 +204,128 @@ final class RetryingChannelDiagnosticMetricsTest {
 
         verify(delegate).execute(REQUEST);
         assertDiagnosticMetrics(0, 0, 1, 1);
+    }
+
+    @Test
+    void records_exhaustion_in_call_context_on_exhausted_response() {
+        when(delegate.execute(REQUEST))
+                .thenReturn(Futures.immediateFuture(new TestResponse().code(503)))
+                .thenReturn(Futures.immediateFuture(new TestResponse().code(503)))
+                .thenReturn(Futures.immediateFuture(new TestResponse().code(503)));
+
+        RetryContext retryContext = RetryContext.create();
+        try (CallContextScope ignored = retryContext.attach()) {
+            assertThat(retryer(2, Duration.ZERO).execute(REQUEST)).succeedsWithin(Duration.ZERO);
+        }
+
+        assertThat(retryContext.isRetriesExhausted()).isTrue();
+    }
+
+    @Test
+    void records_exhaustion_in_call_context_on_exhausted_throwable() {
+        when(delegate.execute(REQUEST))
+                .thenReturn(Futures.immediateFailedFuture(new IOException("attempt 1")))
+                .thenReturn(Futures.immediateFailedFuture(new IOException("attempt 2")));
+
+        RetryContext retryContext = RetryContext.create();
+        try (CallContextScope ignored = retryContext.attach()) {
+            assertThat(retryer(1, Duration.ZERO).execute(REQUEST)).failsWithin(Duration.ZERO);
+        }
+
+        assertThat(retryContext.isRetriesExhausted()).isTrue();
+    }
+
+    @Test
+    void does_not_record_exhaustion_when_retry_recovers_after_exhausted_marker() {
+        when(delegate.execute(REQUEST))
+                .thenReturn(Futures.immediateFuture(exhaustedResponse(503)))
+                .thenReturn(Futures.immediateFuture(new TestResponse().code(204)));
+
+        RetryContext retryContext = RetryContext.create();
+        try (CallContextScope ignored = retryContext.attach()) {
+            assertThat(retryer(1, Duration.ZERO).execute(REQUEST)).succeedsWithin(Duration.ZERO);
+        }
+
+        assertThat(retryContext.isRetriesExhausted()).isFalse();
+    }
+
+    @Test
+    void records_exhaustion_from_non_retryable_response_with_header() {
+        when(delegate.execute(REQUEST)).thenReturn(Futures.immediateFuture(exhaustedResponse(400)));
+
+        RetryContext retryContext = RetryContext.create();
+        try (CallContextScope ignored = retryContext.attach()) {
+            assertThat(retryer(1, Duration.ZERO).execute(REQUEST)).succeedsWithin(Duration.ZERO);
+        }
+
+        assertThat(retryContext.isRetriesExhausted()).isTrue();
+    }
+
+    @Test
+    void non_repeatable_request_records_exhaustion_only_when_response_carries_header() {
+        Request nonRepeatable = Request.builder().body(nonRepeatableBody()).build();
+        when(delegate.execute(any()))
+                .thenAnswer(invocation -> {
+                    Request req = invocation.getArgument(0);
+                    req.body().orElseThrow().writeTo(OutputStream.nullOutputStream());
+                    return Futures.immediateFuture(new TestResponse().code(503));
+                })
+                .thenAnswer(invocation -> {
+                    Request req = invocation.getArgument(0);
+                    req.body().orElseThrow().writeTo(OutputStream.nullOutputStream());
+                    return Futures.immediateFuture(exhaustedResponse(503));
+                });
+
+        RetryContext withoutHeader = RetryContext.create();
+        try (CallContextScope ignored = withoutHeader.attach()) {
+            assertThat(retryer(1, Duration.ZERO).execute(nonRepeatable)).succeedsWithin(Duration.ZERO);
+        }
+        assertThat(withoutHeader.isRetriesExhausted()).isFalse();
+
+        RetryContext withHeader = RetryContext.create();
+        try (CallContextScope ignored = withHeader.attach()) {
+            assertThat(retryer(1, Duration.ZERO).execute(nonRepeatable)).succeedsWithin(Duration.ZERO);
+        }
+        assertThat(withHeader.isRetriesExhausted()).isTrue();
+    }
+
+    @Test
+    void records_exhaustion_when_retry_completes_after_caller_scope_closes() {
+        when(delegate.execute(REQUEST))
+                .thenReturn(Futures.immediateFuture(new TestResponse().code(503)))
+                .thenReturn(Futures.immediateFuture(new TestResponse().code(503)));
+
+        RetryContext retryContext = RetryContext.create();
+        ListenableFuture<Response> result;
+        try (CallContextScope ignored = retryContext.attach()) {
+            result = retryer(1, Duration.ofSeconds(1)).execute(REQUEST);
+        }
+
+        assertThat(result).isNotDone();
+        scheduler.tick(10, TimeUnit.SECONDS);
+
+        assertThat(result).succeedsWithin(Duration.ZERO);
+        assertThat(retryContext.isRetriesExhausted()).isTrue();
+    }
+
+    private static RequestBody nonRepeatableBody() {
+        return new RequestBody() {
+            @Override
+            public void writeTo(OutputStream _output) {}
+
+            @Override
+            public String contentType() {
+                return "application/octet-stream";
+            }
+
+            @Override
+            public boolean repeatable() {
+                return false;
+            }
+
+            @Override
+            public void close() {}
+        };
     }
 
     private EndpointChannel retryer(int maxRetries, Duration backoffSlotSize) {

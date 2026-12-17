@@ -36,6 +36,8 @@ import com.google.common.collect.ListMultimap;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
+import com.palantir.callcontext.CallContextScope;
+import com.palantir.callcontext.RetryContext;
 import com.palantir.conjure.java.api.config.service.ServiceConfiguration;
 import com.palantir.conjure.java.api.config.service.UserAgent;
 import com.palantir.conjure.java.api.config.ssl.SslConfiguration;
@@ -154,10 +156,15 @@ public final class DialogueChannelTest {
                 .factory(_args -> mockChannel)
                 .build();
 
-        Response result = channel.execute(endpoint, request).get();
+        RetryContext retryContext = RetryContext.create();
+        Response result;
+        try (CallContextScope ignored = retryContext.attach()) {
+            result = channel.execute(endpoint, request).get();
+        }
 
         assertThat(result).isSameAs(finalResponse);
         assertThat(Responses.hasRetriesExhaustedHeader(result)).isEqualTo(exhausted);
+        assertThat(retryContext.isRetriesExhausted()).isEqualTo(exhausted);
         assertThat(finalResponse.isClosed()).isFalse();
         verify(mockChannel).execute(eq(endpoint), any());
     }

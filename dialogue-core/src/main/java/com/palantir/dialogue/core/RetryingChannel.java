@@ -28,6 +28,7 @@ import com.google.common.util.concurrent.ListeningScheduledExecutorService;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.SettableFuture;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
+import com.palantir.callcontext.RetryContext;
 import com.palantir.conjure.java.client.config.ClientConfiguration;
 import com.palantir.dialogue.Endpoint;
 import com.palantir.dialogue.EndpointChannel;
@@ -125,7 +126,7 @@ final class RetryingChannel implements EndpointChannel {
     static EndpointChannel create(Config cf, EndpointChannel channel, Endpoint endpoint) {
         ClientConfiguration clientConf = cf.clientConf();
         if (clientConf.maxNumRetries() == 0) {
-            return channel;
+            return new RetryContextObserverChannel(channel);
         }
 
         return new RetryingChannel(
@@ -282,6 +283,10 @@ final class RetryingChannel implements EndpointChannel {
         private final Endpoint endpoint;
         private final Request request;
         private final Optional<SafeRuntimeException> callsiteStacktrace;
+
+        @Nullable
+        private final RetryContext retryContext;
+
         private final DetachedSpan span = DetachedSpan.start("Dialogue-RetryingChannel");
         private int failures = 0;
         // Set once any attempt reports that retries were already exhausted at or below the server; later retries
@@ -294,6 +299,7 @@ final class RetryingChannel implements EndpointChannel {
             this.endpoint = endpoint;
             this.request = trackNonRepeatableBodyConsumption(request);
             this.callsiteStacktrace = callsiteStacktrace;
+            this.retryContext = RetryContext.current().orElse(null);
         }
 
         ListenableFuture<Response> execute() {
@@ -362,7 +368,8 @@ final class RetryingChannel implements EndpointChannel {
         }
 
         private ListenableFuture<Response> handleHttpResponse(Response response) {
-            sawRetriesExhausted |= Responses.hasRetriesExhaustedHeader(response);
+            boolean hasExhaustedHeader = Responses.hasRetriesExhaustedHeader(response);
+            sawRetriesExhausted |= hasExhaustedHeader;
             boolean canRetryRequest = requestCanBeRetried();
             if (canRetryRequest && isRetryableQosStatus(response)) {
                 return incrementFailuresAndMaybeRetry(
@@ -374,6 +381,9 @@ final class RetryingChannel implements EndpointChannel {
                         response, serverErrorThrowable, retryDueToServerError.get(), exhaustedDueToServerError.get());
             }
 
+            if (hasExhaustedHeader && retryContext != null) {
+                retryContext.recordRetriesExhausted();
+            }
             return Futures.immediateFuture(response);
         }
 
@@ -402,6 +412,9 @@ final class RetryingChannel implements EndpointChannel {
                 exhaustedDueToThrowable.apply(clientSideThrowable).inc();
                 if (retryable) {
                     RetriesExhausted.addDiagnostic(clientSideThrowable);
+                    if (retryContext != null) {
+                        retryContext.recordRetriesExhausted();
+                    }
                 }
             }
             return Futures.immediateFailedFuture(clientSideThrowable);
@@ -434,6 +447,9 @@ final class RetryingChannel implements EndpointChannel {
             }
             exhaustedCounter.inc();
             infoLogRetriesExhausted(response);
+            if (retryContext != null) {
+                retryContext.recordRetriesExhausted();
+            }
             // not closing response because ConjureBodySerde will need to deserialize it
             return Futures.immediateFuture(RetriesExhausted.withHeader(response));
         }
@@ -644,6 +660,34 @@ final class RetryingChannel implements EndpointChannel {
             case GET, HEAD, OPTIONS, PUT, DELETE -> true;
             case POST, PATCH -> false;
         };
+    }
+
+    private static final class RetryContextObserverChannel implements EndpointChannel {
+        private final EndpointChannel delegate;
+
+        RetryContextObserverChannel(EndpointChannel delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public ListenableFuture<Response> execute(Request request) {
+            RetryContext retryContext = RetryContext.current().orElse(null);
+            ListenableFuture<Response> result = delegate.execute(request);
+            if (retryContext == null) {
+                return result;
+            }
+            return DialogueFutures.transform(result, response -> {
+                if (response != null && Responses.hasRetriesExhaustedHeader(response)) {
+                    retryContext.recordRetriesExhausted();
+                }
+                return response;
+            });
+        }
+
+        @Override
+        public String toString() {
+            return "RetryContextObserverChannel{delegate=" + delegate + '}';
+        }
     }
 
     private static ListeningScheduledExecutorService instrument(
