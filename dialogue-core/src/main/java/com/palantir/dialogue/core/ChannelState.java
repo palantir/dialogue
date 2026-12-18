@@ -17,8 +17,8 @@
 package com.palantir.dialogue.core;
 
 import com.palantir.logsafe.Preconditions;
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 final class ChannelState {
@@ -35,10 +35,17 @@ final class ChannelState {
     }
 
     @SuppressWarnings("DangerousIdentityKey")
-    private final Map<Key<?>, Object> state = new HashMap<>();
+    private final Map<Key<?>, Object> state = new ConcurrentHashMap<>();
 
-    /** Returns the state stored for {@code key}, creating it with {@code factory} if absent. */
+    /**
+     * Returns the state stored for {@code key}, creating it with {@code factory} if absent. Safe to call from request
+     * threads, {@code factory} must not call back into this state.
+     */
     <T> T getState(Key<T> key, Supplier<T> factory) {
+        Object existing = state.get(key);
+        if (existing != null) {
+            return key.cast(existing);
+        }
         return key.cast(Preconditions.checkNotNull(
                 state.computeIfAbsent(key, _key -> factory.get()), "state factory cannot produce a null value"));
     }

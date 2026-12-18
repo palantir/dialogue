@@ -232,12 +232,11 @@ class DeadlineAdvertisementChannelTest {
 
     @Test
     void parses_external_deadline_expired_from_response() {
-        Duration readTimeout = Duration.ofSeconds(1);
         TestResponse deadlineResponse =
                 new TestResponse().code(400).withHeader(DeadlinesHttpHeaders.DEADLINE_EXPIRED_REASON, "external");
 
         Channel delegate = (_endpoint, _request) -> Futures.immediateFuture(deadlineResponse);
-        Channel channel = DeadlineAdvertisementChannel.create(delegate, readTimeout);
+        Channel channel = DeadlineAdvertisementChannel.decodeResponses(delegate);
 
         ListenableFuture<Response> response =
                 channel.execute(TestEndpoint.GET, Request.builder().build());
@@ -249,12 +248,11 @@ class DeadlineAdvertisementChannelTest {
 
     @Test
     void parses_internal_deadline_expired_from_response() {
-        Duration readTimeout = Duration.ofSeconds(1);
         TestResponse deadlineResponse =
                 new TestResponse().code(500).withHeader(DeadlinesHttpHeaders.DEADLINE_EXPIRED_REASON, "internal");
 
         Channel delegate = (_endpoint, _request) -> Futures.immediateFuture(deadlineResponse);
-        Channel channel = DeadlineAdvertisementChannel.create(delegate, readTimeout);
+        Channel channel = DeadlineAdvertisementChannel.decodeResponses(delegate);
 
         ListenableFuture<Response> response =
                 channel.execute(TestEndpoint.GET, Request.builder().build());
@@ -267,11 +265,10 @@ class DeadlineAdvertisementChannelTest {
 
     @Test
     void ignores_response_without_deadline_header() {
-        Duration readTimeout = Duration.ofSeconds(1);
         TestResponse normalResponse = new TestResponse().code(200);
 
         Channel delegate = (_endpoint, _request) -> Futures.immediateFuture(normalResponse);
-        Channel channel = DeadlineAdvertisementChannel.create(delegate, readTimeout);
+        Channel channel = DeadlineAdvertisementChannel.decodeResponses(delegate);
 
         ListenableFuture<Response> response =
                 channel.execute(TestEndpoint.GET, Request.builder().build());

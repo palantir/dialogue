@@ -16,6 +16,7 @@
 
 package com.palantir.conjure.java.dialogue.serde;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.CaffeineSpec;
 import com.github.benmanes.caffeine.cache.LoadingCache;
@@ -51,6 +52,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import org.jspecify.annotations.Nullable;
 
 /** Package private internal API. */
 final class ConjureBodySerDe implements BodySerDe {
@@ -85,7 +87,8 @@ final class ConjureBodySerDe implements BodySerDe {
         // Class unloading: Not supported, Jackson keeps strong references to the types
         // it sees: https://github.com/FasterXML/jackson-databind/issues/489
         this.serializers = Caffeine.from(cacheSpec)
-                .build(type -> new EncodingSerializerRegistry<>(defaultEncoding, TypeMarker.of(type)));
+                .build(type -> new EncodingSerializerRegistry<>(
+                        defaultEncoding, encodingsSortedByWeight, TypeMarker.of(type)));
         this.deserializers = Caffeine.from(cacheSpec)
                 .build(type -> withoutErrors(new EncodingDeserializerRegistry<>(
                         encodingsSortedByWeight, emptyContainerDeserializer, TypeMarker.of(type))));
@@ -206,49 +209,153 @@ final class ConjureBodySerDe implements BodySerDe {
 
     private static final class EncodingSerializerRegistry<T> implements Serializer<T> {
 
-        private final EncodingSerializerContainer<T> encoding;
+        private static final SafeLogger log = SafeLoggerFactory.get(EncodingSerializerRegistry.class);
 
-        EncodingSerializerRegistry(Encoding encoding, TypeMarker<T> token) {
-            this.encoding = new EncodingSerializerContainer<>(encoding, token);
+        private final EncodingSerializerContainer<T> defaultEncoding;
+        /** All encodings, most preferred first. Includes {@link #defaultEncoding}. */
+        private final ImmutableList<EncodingSerializerContainer<T>> encodings;
+
+        /** Content types of the encodings that can still write this type, empty if there is no choice. */
+        private volatile ImmutableList<String> supportedContentTypes;
+
+        private final TypeMarker<T> token;
+
+        EncodingSerializerRegistry(
+                Encoding defaultEncoding, List<Encoding> encodingsSortedByWeight, TypeMarker<T> token) {
+            this.token = token;
+            this.defaultEncoding = new EncodingSerializerContainer<>(defaultEncoding, token);
+            this.encodings = encodingsSortedByWeight.stream()
+                    .map(encoding -> encoding.equals(defaultEncoding)
+                            ? this.defaultEncoding
+                            : new EncodingSerializerContainer<>(encoding, token))
+                    .collect(ImmutableList.toImmutableList());
+            this.supportedContentTypes = supportedContentTypes(encodings);
+        }
+
+        private static <T> ImmutableList<String> supportedContentTypes(
+                ImmutableList<EncodingSerializerContainer<T>> encodings) {
+            ImmutableList<String> contentTypes = encodings.stream()
+                    .filter(container -> container.encodable)
+                    .map(container -> container.encoding.getContentType())
+                    .collect(ImmutableList.toImmutableList());
+            return contentTypes.size() > 1 ? contentTypes : ImmutableList.of();
+        }
+
+        /** Stops offering {@code container}, so callers fall back to the next most preferred encoding. */
+        synchronized void markUnencodable(EncodingSerializerContainer<T> container) {
+            if (container.encodable) {
+                container.encodable = false;
+                supportedContentTypes = supportedContentTypes(encodings);
+                log.info(
+                        "Failed to encode a request body, the type is sent in other encodings from now on",
+                        SafeArg.of("contentType", container.encoding.getContentType()),
+                        SafeArg.of("type", token));
+            }
         }
 
         @Override
         public RequestBody serialize(T value) {
             Preconditions.checkNotNull(value, "cannot serialize null value");
+            return new EncodedRequestBody<>(this, defaultEncoding, value);
+        }
 
-            return new RequestBody() {
-
-                @Override
-                public void writeTo(OutputStream output) throws IOException {
-                    encoding.serializer.serialize(value, output);
+        /** Returns the container for {@code contentType}, or null if it is unknown or cannot encode this type. */
+        @SuppressWarnings("ForLoopReplaceableByForEach") // performance sensitive code avoids iterator allocation
+        @Nullable
+        EncodingSerializerContainer<T> container(String contentType) {
+            for (int i = 0; i < encodings.size(); i++) {
+                EncodingSerializerContainer<T> container = encodings.get(i);
+                if (container.encoding.getContentType().equals(contentType)) {
+                    return container.encodable ? container : null;
                 }
+            }
+            return null;
+        }
+    }
 
-                @Override
-                public String contentType() {
-                    return encoding.encoding.getContentType();
-                }
+    private static final class EncodedRequestBody<T> implements RequestBody {
 
-                @Override
-                public boolean repeatable() {
-                    return true;
-                }
+        private final EncodingSerializerRegistry<T> registry;
+        private final EncodingSerializerContainer<T> encoding;
+        private final T value;
 
-                @Override
-                public void close() {
-                    // nop
-                }
-            };
+        EncodedRequestBody(EncodingSerializerRegistry<T> registry, EncodingSerializerContainer<T> encoding, T value) {
+            this.registry = registry;
+            this.encoding = encoding;
+            this.value = value;
+        }
+
+        @Override
+        public void writeTo(OutputStream output) throws IOException {
+            if (encoding == registry.defaultEncoding) {
+                encoding.serializer().serialize(value, output);
+                return;
+            }
+            try {
+                encoding.serializer().serialize(value, output);
+            } catch (JsonProcessingException e) {
+                // Some values only the default encoding can write, for example SMILE cannot write raw values or
+                // strings with unpaired surrogates. Stop offering this encoding for the type, so the request can be
+                // resent in the default encoding.
+                registry.markUnencodable(encoding);
+                throw e;
+            }
+        }
+
+        @Override
+        public String contentType() {
+            return encoding.encoding.getContentType();
+        }
+
+        @Override
+        public boolean repeatable() {
+            return true;
+        }
+
+        @Override
+        public List<String> supportedContentTypes() {
+            return registry.supportedContentTypes;
+        }
+
+        @Override
+        public Optional<RequestBody> withContentType(String contentType) {
+            EncodingSerializerContainer<T> container = registry.container(contentType);
+            if (container == null) {
+                return Optional.empty();
+            }
+            return Optional.of(container == encoding ? this : new EncodedRequestBody<>(registry, container, value));
+        }
+
+        @Override
+        public void close() {
+            // nop
+        }
+
+        @Override
+        public String toString() {
+            return "EncodedRequestBody{contentType=" + contentType() + '}';
         }
     }
 
     private static final class EncodingSerializerContainer<T> {
 
         private final Encoding encoding;
+        /**
+         * Created on first use by {@link LazilyInitializedEncoding}, so encodings other than the default cost nothing
+         * until a server advertises support for them.
+         */
         private final Encoding.Serializer<T> serializer;
+
+        /** Cleared once this encoding fails to write a value of the type, which only happens to some values. */
+        private volatile boolean encodable = true;
 
         EncodingSerializerContainer(Encoding encoding, TypeMarker<T> token) {
             this.encoding = encoding;
             this.serializer = encoding.serializer(token);
+        }
+
+        Encoding.Serializer<T> serializer() {
+            return serializer;
         }
     }
 

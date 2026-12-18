@@ -17,8 +17,6 @@
 package com.palantir.dialogue.core;
 
 import com.codahale.metrics.Meter;
-import com.github.benmanes.caffeine.cache.Caffeine;
-import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.github.benmanes.caffeine.cache.Ticker;
 import com.google.common.annotations.Beta;
 import com.google.common.annotations.VisibleForTesting;
@@ -48,6 +46,7 @@ import java.util.OptionalInt;
 import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -229,6 +228,8 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
             LimitedChannel nodeSelectionChannel =
                     new SupplierChannel(cf.uris().map(new Function<List<TargetUri>, LimitedChannel>() {
                         private final Map<TargetUri, ChannelState> state = new ConcurrentHashMap<>();
+                        // Set once any host rejects SMILE, and kept when the hosts change
+                        private final AtomicBoolean smileRejected = new AtomicBoolean();
 
                         @Override
                         public LimitedChannel apply(List<TargetUri> targetUris) {
@@ -246,8 +247,8 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
                                     SafeArg.of("numUris", cf.clientConf().uris().size()),
                                     UnsafeArg.of("targets", targetUris),
                                     SafeArg.of("numTargets", targetUris.size()));
-                            ImmutableList<LimitedChannel> targetChannels =
-                                    createHostChannels(cf, targetUris, Collections.unmodifiableMap(state));
+                            ImmutableList<LimitedChannel> targetChannels = createHostChannels(
+                                    cf, targetUris, Collections.unmodifiableMap(state), smileRejected);
                             return NodeSelectionStrategyChannel.create(cf, targetChannels);
                         }
                     }));
@@ -271,7 +272,10 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
         }
 
         private static ImmutableList<LimitedChannel> createHostChannels(
-                Config cf, List<TargetUri> targetUris, Map<TargetUri, ChannelState> state) {
+                Config cf,
+                List<TargetUri> targetUris,
+                Map<TargetUri, ChannelState> state,
+                AtomicBoolean smileRejected) {
             ImmutableList.Builder<LimitedChannel> perUriChannels = ImmutableList.builder();
             for (int uriIndex = 0; uriIndex < targetUris.size(); uriIndex++) {
                 final int uriIndexForInstrumentation =
@@ -283,21 +287,24 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
                                 .uriIndexForInstrumentation(uriIndexForInstrumentation)
                                 .resolvedAddress(targetUri.resolvedAddress())
                                 .build());
+                ChannelState channelState = state.get(targetUri);
+                Preconditions.checkNotNull(channelState, "no ChannelState exists for this TargetUri");
+                // Recheck the remaining deadline before each wire request, including a JSON resend.
+                channel = DeadlineAdvertisementChannel.create(
+                        channel, cf.clientConf().readTimeout(), cf.deadlineEnforcement());
+                // Below the host's metrics and limits, a request resent in its original content type counts once.
+                channel = RequestContentTypeNegotiationChannel.create(channel, channelState, smileRejected);
                 channel = RetryOtherValidatingChannel.create(cf, channel);
                 channel = HostMetricsChannel.create(cf, channel, targetUri.uri());
                 channel =
                         new TraceEnrichingChannel(channel, DialogueTracing.tracingTags(cf, uriIndexForInstrumentation));
-                channel = DeadlineAdvertisementChannel.create(
-                        channel, cf.clientConf().readTimeout(), cf.deadlineEnforcement());
-
-                ChannelState channelState = state.get(targetUri);
-                Preconditions.checkNotNull(channelState, "no ChannelState exists for this TargetUri");
+                // Record the server's status before converting a deadline response into an exception.
+                channel = DeadlineAdvertisementChannel.decodeResponses(channel);
 
                 LimitedChannel limitedChannel;
                 if (cf.isConcurrencyLimitingEnabled()) {
                     Channel unlimited = channel;
-                    EndpointChannelState endpointChannelState =
-                            channelState.getState(EndpointChannelState.KEY, EndpointChannelState::create);
+                    EndpointChannelState endpointChannelState = EndpointChannelState.of(channelState);
                     channel = new ChannelToEndpointChannel(endpoint -> {
                         if (endpoint.tags().contains("dialogue-disable-endpoint-concurrency-limiting")) {
                             return unlimited;
@@ -322,33 +329,6 @@ public final class DialogueChannel implements Channel, EndpointChannelFactory {
                 perUriChannels.add(limitedChannel);
             }
             return perUriChannels.build();
-        }
-
-        /**
-         * {@link ChannelState} provider for per-endpoint channels like the endpoint concurrency limiter.
-         * This object is held in the per-host state, and can be used to look up a {@link ChannelState}
-         * scoped to an individual {@link Endpoint}.
-         * {@link Endpoint} state is held in a weak-keyed cache, equivalent to the one used in
-         * {@link ChannelToEndpointChannel}.
-         * {@link Endpoint} objects are usually enums, which will never be garbage collected, however it's possible
-         * that callers may build an endpoint instances on a per-call basis, so the weak-keyed map is defensive
-         * against short-lived endpoints.
-         * We don't use the same map because the {@link ChannelToEndpointChannel} retains full channel state which
-         * may or may not be designed to be reused across reloads, and we aim to be more precise with state that is
-         * kept across uri changes.
-         */
-        private record EndpointChannelState(LoadingCache<Endpoint, ChannelState> cache) {
-            private static final ChannelState.Key<EndpointChannelState> KEY =
-                    new ChannelState.Key<>(EndpointChannelState.class);
-
-            ChannelState get(Endpoint endpoint) {
-                return cache.get(endpoint);
-            }
-
-            private static EndpointChannelState create() {
-                return new EndpointChannelState(
-                        Caffeine.newBuilder().weakKeys().maximumSize(10_000).build(_key -> new ChannelState()));
-            }
         }
 
         private static EndpointChannelFactory createEndpointChannelFactory(Channel multiHostQueuedChannel, Config cf) {
