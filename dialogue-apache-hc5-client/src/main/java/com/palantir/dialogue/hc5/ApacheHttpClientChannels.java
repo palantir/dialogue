@@ -23,6 +23,7 @@ import com.google.common.io.Closer;
 import com.google.common.net.HostAndPort;
 import com.palantir.conjure.java.api.config.service.BasicCredentials;
 import com.palantir.conjure.java.api.config.service.TlsKeyExchangeMode;
+import com.palantir.conjure.java.api.config.service.UserAgents;
 import com.palantir.conjure.java.client.config.CipherSuites;
 import com.palantir.conjure.java.client.config.ClientConfiguration;
 import com.palantir.conjure.java.client.config.TlsKeyExchangeModes;
@@ -582,6 +583,7 @@ public final class ApacheHttpClientChannels {
                             .setDefaultAuthSchemeRegistry(RegistryBuilder.<AuthSchemeFactory>create()
                                     .register(StandardAuthScheme.BASIC, BasicSchemeFactory.INSTANCE)
                                     .build()));
+            conf.userAgent().map(UserAgents::format).ifPresent(builder::setUserAgent);
 
             CloseableHttpClient apacheClient = builder.build();
             ScheduledFuture<?> connectionEvictorFuture =
