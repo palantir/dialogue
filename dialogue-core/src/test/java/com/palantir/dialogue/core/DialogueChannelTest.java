@@ -21,6 +21,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -45,12 +46,14 @@ import com.palantir.conjure.java.client.config.NodeSelectionStrategy;
 import com.palantir.conjure.java.dialogue.serde.DefaultConjureRuntime;
 import com.palantir.dialogue.Channel;
 import com.palantir.dialogue.Endpoint;
+import com.palantir.dialogue.HttpMethod;
 import com.palantir.dialogue.Request;
 import com.palantir.dialogue.RequestBody;
 import com.palantir.dialogue.Response;
 import com.palantir.dialogue.TestEndpoint;
 import com.palantir.dialogue.TestResponse;
 import com.palantir.dialogue.TypeMarker;
+import com.palantir.dialogue.UrlBuilder;
 import com.palantir.dialogue.core.DialogueClientMetrics.RequestRetryDiagnosticRequests_Result;
 import com.palantir.dialogue.core.DialogueClientMetrics.RequestRetryDiagnosticRetries_Result;
 import com.palantir.logsafe.exceptions.SafeIllegalArgumentException;
@@ -134,6 +137,28 @@ public final class DialogueChannelTest {
     @Test
     public void testRequestMakesItThrough() throws ExecutionException, InterruptedException {
         assertThat(channel.execute(endpoint, request).get()).isNotNull();
+    }
+
+    @Test
+    void unboundCallsDispatchToTheSuppliedEndpointInstance() throws Exception {
+        record EqualEndpoint(String serviceName, String endpointName, String version, HttpMethod httpMethod)
+                implements Endpoint {
+            @Override
+            public void renderPath(ListMultimap<String, String> _params, UrlBuilder url) {
+                url.pathSegment(endpointName);
+            }
+        }
+        Endpoint first = new EqualEndpoint("service", "endpoint", "1.0.0", HttpMethod.GET);
+        Endpoint second = new EqualEndpoint("service", "endpoint", "1.0.0", HttpMethod.GET);
+        when(mockChannel.execute(eq(first), any()))
+                .thenAnswer(_invocation -> Futures.immediateFuture(new TestResponse().code(200)));
+
+        for (Endpoint target : List.of(first, second, first)) {
+            channel.execute(target, Request.builder().build()).get().close();
+        }
+
+        verify(mockChannel, times(2)).execute(same(first), any());
+        verify(mockChannel).execute(same(second), any());
     }
 
     @ParameterizedTest
