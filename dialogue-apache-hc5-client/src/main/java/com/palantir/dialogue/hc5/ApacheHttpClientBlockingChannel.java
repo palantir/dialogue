@@ -71,6 +71,7 @@ import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.NoHttpResponseException;
 import org.apache.hc.core5.http.io.support.ClassicRequestBuilder;
 import org.apache.hc.core5.http.message.BasicHeader;
+import org.apache.hc.core5.http.protocol.HttpContext;
 import org.apache.hc.core5.net.URIAuthority;
 import org.jspecify.annotations.Nullable;
 
@@ -106,8 +107,8 @@ final class ApacheHttpClientBlockingChannel implements BlockingChannel {
     public Response execute(Endpoint endpoint, Request request) throws IOException {
         long startTime = System.nanoTime();
         try {
-            ClassicHttpRequest httpRequest = createRequest(baseUrl, endpoint, request);
             HttpClientContext context = HttpClientContext.create();
+            ClassicHttpRequest httpRequest = createRequest(baseUrl, endpoint, request, context);
             resolvedHost.ifPresent(inetAddress -> DialogueRoutePlanner.set(context, inetAddress));
             @SuppressWarnings("for-rollout:deprecation")
             CloseableHttpResponse httpClientResponse = client.apacheClient().execute(httpRequest, context);
@@ -157,6 +158,11 @@ final class ApacheHttpClientBlockingChannel implements BlockingChannel {
 
     @VisibleForTesting
     static ClassicHttpRequest createRequest(BaseUrl baseUrl, Endpoint endpoint, Request request) {
+        return createRequest(baseUrl, endpoint, request, HttpClientContext.create());
+    }
+
+    private static ClassicHttpRequest createRequest(
+            BaseUrl baseUrl, Endpoint endpoint, Request request, HttpContext context) {
         // Create base request given the URL
         URL target = baseUrl.render(endpoint, request);
         ClassicRequestBuilder builder = ClassicRequestBuilder.create(
@@ -175,7 +181,7 @@ final class ApacheHttpClientBlockingChannel implements BlockingChannel {
                     endpoint.httpMethod() != HttpMethod.HEAD, "HEAD endpoints must not have a request body");
             Preconditions.checkArgument(
                     endpoint.httpMethod() != HttpMethod.OPTIONS, "OPTIONS endpoints must not have a request body");
-            setBody(builder, request.body().get());
+            setBody(builder, request.body().get(), context);
         } else if (requiresEmptyBody(endpoint)) {
             builder.setEntity(EmptyHttpEntity.INSTANCE);
         }
@@ -258,8 +264,8 @@ final class ApacheHttpClientBlockingChannel implements BlockingChannel {
         return method == HttpMethod.POST || method == HttpMethod.PUT;
     }
 
-    private static void setBody(ClassicRequestBuilder builder, RequestBody body) {
-        builder.setEntity(new RequestBodyEntity(body, contentLength(body, builder)));
+    private static void setBody(ClassicRequestBuilder builder, RequestBody body, HttpContext context) {
+        builder.setEntity(new RequestBodyEntity(body, contentLength(body, builder), context));
     }
 
     private static OptionalLong contentLength(RequestBody requestBody, ClassicRequestBuilder builder) {
@@ -446,11 +452,13 @@ final class ApacheHttpClientBlockingChannel implements BlockingChannel {
         private final RequestBody requestBody;
         private final Header contentType;
         private final OptionalLong contentLength;
+        private final HttpContext context;
 
-        RequestBodyEntity(RequestBody requestBody, OptionalLong contentLength) {
+        RequestBodyEntity(RequestBody requestBody, OptionalLong contentLength, HttpContext context) {
             this.requestBody = requestBody;
             this.contentType = new BasicHeader(HttpHeaders.CONTENT_TYPE, requestBody.contentType());
             this.contentLength = contentLength;
+            this.context = context;
         }
 
         @Override
@@ -492,8 +500,31 @@ final class ApacheHttpClientBlockingChannel implements BlockingChannel {
         }
 
         @Override
+        @SuppressWarnings("checkstyle:IllegalCatch") // every failure must abort the request, then propagate
         public void writeTo(OutputStream outStream) throws IOException {
-            requestBody.writeTo(new ModulatingOutputStream(outStream));
+            try {
+                requestBody.writeTo(new ModulatingOutputStream(outStream));
+            } catch (Throwable t) {
+                abortRequest(t);
+                throw t;
+            }
+        }
+
+        /**
+         * The connection finishes the request body even when writing it fails, which would send the server a complete
+         * request with a truncated or empty body that it may accept, for example as an empty optional. Discarding the
+         * connection first leaves the server with an incomplete request.
+         */
+        @SuppressWarnings("checkstyle:IllegalCatch")
+        private void abortRequest(Throwable failure) {
+            ExecRuntime runtime = HttpClientExecRuntimeAttributeInterceptor.get(context);
+            if (runtime != null) {
+                try {
+                    runtime.discardEndpoint();
+                } catch (RuntimeException e) {
+                    failure.addSuppressed(e);
+                }
+            }
         }
 
         @Override
@@ -556,6 +587,13 @@ final class ApacheHttpClientBlockingChannel implements BlockingChannel {
         public void write(int value) throws IOException {
             out.write(value);
         }
+
+        /**
+         * The connection closes the stream once the body is written. Closing it ends the request body, so a body that
+         * closes its stream while failing, for example by finishing a compressor, must not complete the request.
+         */
+        @Override
+        public void close() {}
     }
 
     private static final class ResponseInputStream extends FilterInputStream {

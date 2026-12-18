@@ -43,6 +43,7 @@ dependencies {
     testImplementation 'org.mockito:mockito-junit-jupiter'
     testImplementation 'org.awaitility:awaitility'
     testImplementation 'io.undertow:undertow-core'
+    testImplementation 'com.fasterxml.jackson.core:jackson-annotations'
 
     testAnnotationProcessor 'org.immutables:value'
     testCompileOnly 'org.immutables:value::annotations'
