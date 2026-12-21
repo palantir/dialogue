@@ -62,15 +62,15 @@ com.palantir.refreshable:refreshable:2.21.0 (2 constraints: 4d1919db)
 
 com.palantir.ri:resource-identifier:2.27.0 (2 constraints: 5f15feda)
 
-com.palantir.safe-logging:logger:3.22.0 (13 constraints: c0d24421)
+com.palantir.safe-logging:logger:3.23.0 (13 constraints: c1d29223)
 
-com.palantir.safe-logging:logger-slf4j:3.22.0 (1 constraints: 320e9150)
+com.palantir.safe-logging:logger-slf4j:3.23.0 (1 constraints: 330e9450)
 
-com.palantir.safe-logging:logger-spi:3.22.0 (2 constraints: 731e78b0)
+com.palantir.safe-logging:logger-spi:3.23.0 (2 constraints: 751eaeb0)
 
-com.palantir.safe-logging:preconditions:3.22.0 (20 constraints: 05457e2c)
+com.palantir.safe-logging:preconditions:3.23.0 (20 constraints: 07454831)
 
-com.palantir.safe-logging:safe-logging:3.22.0 (19 constraints: 6136202e)
+com.palantir.safe-logging:safe-logging:3.23.0 (19 constraints: 66364836)
 
 com.palantir.safethreadlocalrandom:safe-thread-local-random:0.17.0 (1 constraints: 3a05383b)
 
@@ -140,7 +140,7 @@ com.google.truth:truth:1.4.5 (1 constraints: 1d1219fb)
 
 com.palantir.conjure.java.api:test-utils:2.85.0 (1 constraints: 41055a3b)
 
-com.palantir.safe-logging:preconditions-assertj:3.22.0 (1 constraints: 39053f3b)
+com.palantir.safe-logging:preconditions-assertj:3.23.0 (1 constraints: 3a05423b)
 
 com.palantir.tracing:tracing-test-utils:6.44.0 (1 constraints: 40055f3b)
 
