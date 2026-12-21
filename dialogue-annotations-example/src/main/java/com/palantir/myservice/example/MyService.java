@@ -36,6 +36,9 @@ import java.util.UUID;
 @DialogueService(MyServiceDialogueServiceFactory.class)
 public interface MyService {
 
+    @Request(method = HttpMethod.GET, path = "/widgets/")
+    void widgetsWithTrailingSlash();
+
     @Request(method = HttpMethod.POST, path = "/greet")
     String greet(
             // Idea is that Json.class provides the encoder to transform the
