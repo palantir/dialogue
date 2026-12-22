@@ -28,6 +28,8 @@ import com.palantir.tritium.metrics.registry.DefaultTaggedMetricRegistry;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.time.Duration;
+import java.util.List;
+import java.util.stream.IntStream;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -68,6 +70,30 @@ public class ResponseLeakDetectorTest {
             assertThat(leaks.getCount()).isOne();
         });
         verify(response).close();
+    }
+
+    @Test
+    public void concurrentResponsesAreClosedOnceAndOnlyLeaksAreReported() {
+        ResponseLeakDetector detector = new ResponseLeakDetector(CLIENT, metrics);
+        List<Response> delegates =
+                IntStream.range(0, 16).mapToObj(_index -> mock(Response.class)).toList();
+        IntStream.range(0, delegates.size()).parallel().forEach(index -> {
+            Response wrapped = detector.wrap(delegates.get(index), mockEndpoint);
+            if (index % 4 != 0) {
+                wrapped.close();
+            }
+        });
+
+        Meter leaks = metrics.responseLeak()
+                .clientName(CLIENT)
+                .serviceName(SERVICE)
+                .endpoint(ENDPOINT)
+                .build();
+        Awaitility.waitAtMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            System.gc();
+            assertThat(leaks.getCount()).isEqualTo(4);
+            delegates.forEach(delegate -> verify(delegate).close());
+        });
     }
 
     @Test

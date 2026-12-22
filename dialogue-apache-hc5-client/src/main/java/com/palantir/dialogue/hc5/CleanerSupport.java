@@ -16,21 +16,44 @@
 
 package com.palantir.dialogue.hc5;
 
-import com.google.common.util.concurrent.ThreadFactoryBuilder;
+import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Suppliers;
+import com.google.common.collect.ImmutableList;
 import java.lang.ref.Cleaner;
 import java.lang.ref.Cleaner.Cleanable;
+import java.util.List;
+import java.util.function.Supplier;
 
-/** Reflective shim to allow consumers on new runtime versions to take advantage of java.lang.ref.Cleaner. */
+/** Shares JDK cleaners across HC5 clients and their responses. */
 final class CleanerSupport {
 
-    private static final Cleaner cleaner = Cleaner.create(new ThreadFactoryBuilder()
-            .setDaemon(true)
-            .setNameFormat("dialogue-cleaner-%d")
-            .build());
+    // Each JDK cleaner serializes registrations and removals on its own monitor.
+    private static final List<Supplier<Cleaner>> cleaners = createCleaners();
 
-    /** Arguments are passed to {@code java.lang.ref.Cleaner.register(Object, Runnable)}. */
+    private static List<Supplier<Cleaner>> createCleaners() {
+        int count = Math.min(8, Runtime.getRuntime().availableProcessors());
+        ImmutableList.Builder<Supplier<Cleaner>> result = ImmutableList.builder();
+        for (int i = 0; i < count; i++) {
+            // Start a daemon only when a registering thread first uses this cleaner.
+            String name = "dialogue-cleaner-" + i;
+            result.add(Suppliers.memoize(() -> createCleaner(name)));
+        }
+        return result.build();
+    }
+
+    @VisibleForTesting
+    static Cleaner createCleaner(String name) {
+        return Cleaner.create(task -> {
+            // Cleaner makes the thread a daemon. Avoid retaining the registering thread's request context.
+            Thread thread = new Thread(null, task, name, 0L, false);
+            thread.setContextClassLoader(ClassLoader.getSystemClassLoader());
+            return thread;
+        });
+    }
+
     static Cleanable register(Object object, Runnable action) {
-        return cleaner.register(object, action);
+        int index = Math.floorMod(System.identityHashCode(Thread.currentThread()), cleaners.size());
+        return cleaners.get(index).get().register(object, action);
     }
 
     private CleanerSupport() {}
