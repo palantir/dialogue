@@ -69,7 +69,7 @@ import org.apache.hc.core5.http.ClassicHttpRequest;
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.NoHttpResponseException;
-import org.apache.hc.core5.http.io.support.ClassicRequestBuilder;
+import org.apache.hc.core5.http.message.BasicClassicHttpRequest;
 import org.apache.hc.core5.http.message.BasicHeader;
 import org.apache.hc.core5.net.URIAuthority;
 import org.jspecify.annotations.Nullable;
@@ -84,7 +84,7 @@ final class ApacheHttpClientBlockingChannel implements BlockingChannel {
     private static final int REMAINING_CONTENT_CONNECTION_DISCARD_THRESHOLD = 64 * 1024;
 
     private final ApacheHttpClientChannels.CloseableClient client;
-    private final BaseUrl baseUrl;
+    private final RequestFactory requestFactory;
     private final Optional<InetAddress> resolvedHost;
     private final ResponseLeakDetector responseLeakDetector;
     private final OptionalInt uriIndexForInstrumentation;
@@ -96,7 +96,7 @@ final class ApacheHttpClientBlockingChannel implements BlockingChannel {
             ResponseLeakDetector responseLeakDetector,
             OptionalInt uriIndexForInstrumentation) {
         this.client = client;
-        this.baseUrl = BaseUrl.of(baseUrl);
+        this.requestFactory = new RequestFactory(baseUrl);
         this.resolvedHost = resolvedHost;
         this.responseLeakDetector = responseLeakDetector;
         this.uriIndexForInstrumentation = uriIndexForInstrumentation;
@@ -106,7 +106,7 @@ final class ApacheHttpClientBlockingChannel implements BlockingChannel {
     public Response execute(Endpoint endpoint, Request request) throws IOException {
         long startTime = System.nanoTime();
         try {
-            ClassicHttpRequest httpRequest = createRequest(baseUrl, endpoint, request);
+            ClassicHttpRequest httpRequest = requestFactory.create(endpoint, request);
             HttpClientContext context = HttpClientContext.create();
             resolvedHost.ifPresent(inetAddress -> DialogueRoutePlanner.set(context, inetAddress));
             @SuppressWarnings("for-rollout:deprecation")
@@ -156,39 +156,40 @@ final class ApacheHttpClientBlockingChannel implements BlockingChannel {
     }
 
     @VisibleForTesting
-    static ClassicHttpRequest createRequest(BaseUrl baseUrl, Endpoint endpoint, Request request) {
-        // Create base request given the URL
-        URL target = baseUrl.render(endpoint, request);
-        ClassicRequestBuilder builder = ClassicRequestBuilder.create(
-                        endpoint.httpMethod().name())
-                .setScheme(target.getProtocol())
-                .setAuthority(parseAuthority(target))
-                .setPath(getPath(target));
+    static final class RequestFactory {
+        private final BaseUrl baseUrl;
+        private final String scheme;
+        private final URIAuthority authority;
 
-        // Fill headers
-        request.headerParams().forEach(builder::addHeader);
-
-        if (request.body().isPresent()) {
-            Preconditions.checkArgument(
-                    endpoint.httpMethod() != HttpMethod.GET, "GET endpoints must not have a request body");
-            Preconditions.checkArgument(
-                    endpoint.httpMethod() != HttpMethod.HEAD, "HEAD endpoints must not have a request body");
-            Preconditions.checkArgument(
-                    endpoint.httpMethod() != HttpMethod.OPTIONS, "OPTIONS endpoints must not have a request body");
-            setBody(builder, request.body().get());
-        } else if (requiresEmptyBody(endpoint)) {
-            builder.setEntity(EmptyHttpEntity.INSTANCE);
+        RequestFactory(URL url) {
+            baseUrl = BaseUrl.of(url);
+            scheme = url.getProtocol();
+            URIAuthority parsed = parseAuthority(url);
+            // BaseUrl rejects non-empty user info and strips empty user info.
+            authority = parsed.getUserInfo() == null
+                    ? parsed
+                    : new URIAuthority(null, parsed.getHostName(), parsed.getPort());
         }
-        return builder.build();
-    }
 
-    @VisibleForTesting
-    static String getPath(URL target) {
-        String path = target.getFile();
-        if (path.startsWith("/")) {
-            return path;
+        ClassicHttpRequest create(Endpoint endpoint, Request request) {
+            HttpMethod method = endpoint.httpMethod();
+            ClassicHttpRequest result = new BasicClassicHttpRequest(
+                    method.name(), scheme, authority, baseUrl.renderPathAndQuery(endpoint, request));
+            request.headerParams().forEach(result::addHeader);
+
+            if (request.body().isPresent()) {
+                Preconditions.checkArgument(method != HttpMethod.GET, "GET endpoints must not have a request body");
+                Preconditions.checkArgument(method != HttpMethod.HEAD, "HEAD endpoints must not have a request body");
+                Preconditions.checkArgument(
+                        method != HttpMethod.OPTIONS, "OPTIONS endpoints must not have a request body");
+                RequestBody body = request.body().get();
+                result.setEntity(new RequestBodyEntity(body, contentLength(body, result)));
+            } else if (method == HttpMethod.POST || method == HttpMethod.PUT) {
+                // Some servers require Content-Length even for an empty POST or PUT.
+                result.setEntity(EmptyHttpEntity.INSTANCE);
+            }
+            return result;
         }
-        return path.isEmpty() ? "/" : '/' + path;
     }
 
     @VisibleForTesting
@@ -251,22 +252,11 @@ final class ApacheHttpClientBlockingChannel implements BlockingChannel {
         }
     }
 
-    // https://tools.ietf.org/html/rfc7230#section-3.3.2 recommends setting a content-length
-    // on empty post requests. Some components may respond 411 if the content-length is not present.
-    private static boolean requiresEmptyBody(Endpoint endpoint) {
-        HttpMethod method = endpoint.httpMethod();
-        return method == HttpMethod.POST || method == HttpMethod.PUT;
-    }
-
-    private static void setBody(ClassicRequestBuilder builder, RequestBody body) {
-        builder.setEntity(new RequestBodyEntity(body, contentLength(body, builder)));
-    }
-
-    private static OptionalLong contentLength(RequestBody requestBody, ClassicRequestBuilder builder) {
-        Header contentLengthHeader = builder.getFirstHeader(HttpHeaders.CONTENT_LENGTH);
+    private static OptionalLong contentLength(RequestBody requestBody, ClassicHttpRequest request) {
+        Header contentLengthHeader = request.getFirstHeader(HttpHeaders.CONTENT_LENGTH);
         OptionalLong headerContentLength = OptionalLong.empty();
         if (contentLengthHeader != null) {
-            builder.removeHeaders(HttpHeaders.CONTENT_LENGTH);
+            request.removeHeaders(HttpHeaders.CONTENT_LENGTH);
             String contentLengthValue = contentLengthHeader.getValue();
             try {
                 headerContentLength = OptionalLong.of(Long.parseLong(contentLengthValue));

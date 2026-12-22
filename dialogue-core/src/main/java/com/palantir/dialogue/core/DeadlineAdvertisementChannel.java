@@ -69,14 +69,14 @@ final class DeadlineAdvertisementChannel implements Channel {
             return Futures.immediateFailedFuture(e);
         }
 
-        return DialogueFutures.transformAsync(delegate.execute(endpoint, requestBuilder.build()), response -> {
+        return DialogueFutures.transform(delegate.execute(endpoint, requestBuilder.build()), response -> {
             DeadlineExpiredException deadlineException =
                     DeadlineExpiredReasons.maybeParseFromResponse(response, ResponseDecodingAdapter.INSTANCE);
             if (deadlineException != null) {
                 response.close();
-                return Futures.immediateFailedFuture(deadlineException);
+                throw deadlineException;
             }
-            return Futures.immediateFuture(response);
+            return response;
         });
     }
 
