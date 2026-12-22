@@ -46,22 +46,27 @@ public enum Strategy {
     }
 
     public Channel getChannel(Simulation simulation, Supplier<Map<String, SimulationServer>> servers) {
-        return refreshingChannel(simulation, servers, false, Optional.empty());
+        return refreshingChannel(simulation, servers, false, Optional.empty(), false);
     }
 
     Channel getChannel(
             Simulation simulation, Supplier<Map<String, SimulationServer>> servers, boolean exponentialRampEnabled) {
-        return refreshingChannel(simulation, servers, exponentialRampEnabled, Optional.empty());
+        return refreshingChannel(simulation, servers, exponentialRampEnabled, Optional.empty(), false);
     }
 
     Channel getChannelWithQueueTimeout(
             Simulation simulation, Supplier<Map<String, SimulationServer>> servers, Duration queueTimeout) {
-        return refreshingChannel(simulation, servers, false, Optional.of(queueTimeout));
+        return refreshingChannel(simulation, servers, false, Optional.of(queueTimeout), false);
+    }
+
+    Channel getChannelRetryingCustomQosOnOtherHosts(
+            Simulation simulation, Supplier<Map<String, SimulationServer>> servers) {
+        return refreshingChannel(simulation, servers, false, Optional.empty(), true);
     }
 
     public Supplier<Channel> getSticky2NonReloading(Simulation simulation, Map<String, SimulationServer> servers) {
         Preconditions.checkArgument(servers.size() == 1, "Only one server supported");
-        return dialogueChannelWithDefaults(simulation, servers, false, Optional.empty())
+        return dialogueChannelWithDefaults(simulation, servers, false, Optional.empty(), false)
                 .stickyChannels();
     }
 
@@ -86,17 +91,20 @@ public enum Strategy {
             Simulation sim,
             Supplier<Map<String, SimulationServer>> channelSupplier,
             boolean exponentialRampEnabled,
-            Optional<Duration> queueTimeout) {
+            Optional<Duration> queueTimeout,
+            boolean retryCustomQosOnOtherHosts) {
         return RefreshingChannelFactory.RefreshingChannel.create(
                 channelSupplier,
-                channels -> dialogueChannelWithDefaults(sim, channels, exponentialRampEnabled, queueTimeout));
+                channels -> dialogueChannelWithDefaults(
+                        sim, channels, exponentialRampEnabled, queueTimeout, retryCustomQosOnOtherHosts));
     }
 
     private DialogueChannel dialogueChannelWithDefaults(
             Simulation sim,
             Map<String, SimulationServer> channelSupplier,
             boolean exponentialRampEnabled,
-            Optional<Duration> queueTimeout) {
+            Optional<Duration> queueTimeout,
+            boolean retryCustomQosOnOtherHosts) {
         ClientConfiguration.Builder confBuilder = ClientConfiguration.builder()
                 .uris(channelSupplier.keySet())
                 .from(STUB_CONFIG)
@@ -111,6 +119,7 @@ public enum Strategy {
                 .scheduler(sim.scheduler())
                 .ticker(sim.clock())
                 .concurrencyLimiterExponentialRamp(exponentialRampEnabled)
+                .retryCustomQosOnOtherHosts(retryCustomQosOnOtherHosts)
                 .build();
     }
 

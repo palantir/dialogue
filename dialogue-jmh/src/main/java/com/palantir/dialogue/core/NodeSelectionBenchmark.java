@@ -96,7 +96,8 @@ public class NodeSelectionBenchmark {
                             random,
                             ticker,
                             metrics,
-                            channels);
+                            channels,
+                            false);
                 case ROUND_ROBIN ->
                     new NodeSelectionStrategyChannel(
                             NodeSelectionStrategyChannel::getFirstKnownStrategy,
@@ -105,7 +106,8 @@ public class NodeSelectionBenchmark {
                             random,
                             ticker,
                             metrics,
-                            channels);
+                            channels,
+                            false);
                 default -> throw new SafeIllegalArgumentException("Unsupported");
             };
         } else {
@@ -120,7 +122,7 @@ public class NodeSelectionBenchmark {
                             ticker,
                             "channelName");
                 case ROUND_ROBIN ->
-                    new BalancedNodeSelectionStrategyChannel(channels, random, ticker, metrics, "channelName");
+                    new BalancedNodeSelectionStrategyChannel(channels, random, ticker, metrics, "channelName", false);
                 default -> throw new SafeIllegalArgumentException("Unsupported");
             };
         }

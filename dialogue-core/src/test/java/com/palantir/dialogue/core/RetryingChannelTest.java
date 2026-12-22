@@ -24,6 +24,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.github.benmanes.caffeine.cache.Ticker;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
@@ -39,6 +40,7 @@ import com.palantir.dialogue.Response;
 import com.palantir.dialogue.TestEndpoint;
 import com.palantir.dialogue.TestResponse;
 import com.palantir.dialogue.TestResponseQosEncoder;
+import com.palantir.dialogue.core.BalancedScoreTracker.ChannelScoreInfo;
 import com.palantir.dialogue.core.DialogueClientMetrics.RequestRetryCount_Result;
 import com.palantir.logsafe.exceptions.SafeIoException;
 import com.palantir.logsafe.exceptions.SafeRuntimeException;
@@ -51,8 +53,10 @@ import java.net.ConnectException;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Random;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
@@ -261,6 +265,71 @@ public class RetryingChannelTest {
                 .as("After retries are exhausted the 429 response should be returned")
                 .isEqualTo(429);
         verify(channel, times(4)).execute(REQUEST);
+    }
+
+    @Test
+    void calls_without_custom_qos_responses_do_not_record_avoided_hosts() {
+        Request request = Request.builder().build();
+        List<AvoidedHosts> seenByAttempts = new ArrayList<>();
+        when(channel.execute(request)).thenAnswer((Answer<ListenableFuture<Response>>) _invocation -> {
+            seenByAttempts.add(AvoidedHosts.get(request));
+            return Futures.immediateFuture(new TestResponse().code(seenByAttempts.size() == 1 ? 503 : 200));
+        });
+
+        assertThat(Futures.getUnchecked(retryer(TestEndpoint.GET).execute(request))
+                        .code())
+                .isEqualTo(200);
+
+        assertThat(seenByAttempts).hasSize(2).containsOnlyNulls();
+    }
+
+    @Test
+    void retries_avoid_each_host_that_sent_a_custom_qos_response() {
+        List<ChannelScoreInfo> hosts = new BalancedScoreTracker(
+                        2, new Random(1L), Ticker.systemTicker(), new DefaultTaggedMetricRegistry(), "my-channel")
+                .channelStats();
+        Request request = Request.builder().build();
+        List<List<ChannelScoreInfo>> avoidedBeforeEachAttempt = new ArrayList<>();
+        when(channel.execute(request)).thenAnswer((Answer<ListenableFuture<Response>>) _invocation -> {
+            AvoidedHosts avoidedHosts = AvoidedHosts.get(request);
+            avoidedBeforeEachAttempt.add(
+                    avoidedHosts == null
+                            ? List.of()
+                            : hosts.stream().filter(avoidedHosts::contains).toList());
+            int attempt = avoidedBeforeEachAttempt.size();
+            if (attempt > hosts.size()) {
+                return Futures.immediateFuture(new TestResponse().code(200));
+            }
+            TestResponse response = new TestResponse().code(429);
+            QosReasons.encodeToResponse(
+                    QosReason.builder().reason("reason").dueTo(DueTo.CUSTOM).build(),
+                    response,
+                    TestResponseQosEncoder.INSTANCE);
+            AvoidedHosts.markSentBy(response, hosts.get(attempt - 1));
+            return Futures.immediateFuture(response);
+        });
+
+        assertThat(Futures.getUnchecked(retryer(TestEndpoint.GET).execute(request))
+                        .code())
+                .isEqualTo(200);
+
+        assertThat(avoidedBeforeEachAttempt)
+                .containsExactly(List.of(), List.of(hosts.get(0)), List.of(hosts.get(0), hosts.get(1)));
+        assertThat(AvoidedHosts.get(request))
+                .as("the record is removed when the call completes")
+                .isNull();
+    }
+
+    private EndpointChannel retryer(TestEndpoint endpoint) {
+        return new RetryingChannel(
+                new DefaultTaggedMetricRegistry(),
+                channel,
+                endpoint,
+                "my-channel",
+                3,
+                Duration.ZERO,
+                ClientConfiguration.ServerQoS.AUTOMATIC_RETRY,
+                ClientConfiguration.RetryOnTimeout.DISABLED);
     }
 
     @Test
