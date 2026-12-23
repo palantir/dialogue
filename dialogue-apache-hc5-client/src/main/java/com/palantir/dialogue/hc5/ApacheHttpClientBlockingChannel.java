@@ -20,7 +20,6 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ListMultimap;
 import com.google.common.collect.MultimapBuilder;
 import com.google.common.collect.Multimaps;
-import com.google.common.io.ByteStreams;
 import com.google.common.net.HttpHeaders;
 import com.palantir.dialogue.Endpoint;
 import com.palantir.dialogue.HttpMethod;
@@ -48,6 +47,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
+import java.net.SocketTimeoutException;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.util.Arrays;
@@ -69,9 +69,11 @@ import org.apache.hc.core5.http.ClassicHttpRequest;
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.NoHttpResponseException;
+import org.apache.hc.core5.http.io.HttpClientConnection;
 import org.apache.hc.core5.http.io.support.ClassicRequestBuilder;
 import org.apache.hc.core5.http.message.BasicHeader;
 import org.apache.hc.core5.net.URIAuthority;
+import org.apache.hc.core5.util.Timeout;
 import org.jspecify.annotations.Nullable;
 
 final class ApacheHttpClientBlockingChannel implements BlockingChannel {
@@ -82,6 +84,11 @@ final class ApacheHttpClientBlockingChannel implements BlockingChannel {
      * connection/handshake churn.
      */
     private static final int REMAINING_CONTENT_CONNECTION_DISCARD_THRESHOLD = 64 * 1024;
+    /**
+     * Time to wait for remaining response content before closing the connection instead. This only needs to cover
+     * content which is already in flight, waiting longer than that costs more than a new connection.
+     */
+    private static final Timeout REMAINING_CONTENT_TIMEOUT = Timeout.ofMilliseconds(100);
 
     private final ApacheHttpClientChannels.CloseableClient client;
     private final BaseUrl baseUrl;
@@ -385,9 +392,10 @@ final class ApacheHttpClientBlockingChannel implements BlockingChannel {
             if (clientSnapshot != null) {
                 try {
                     // Check if the response has been fully drained. If not, we close the connection rather than
-                    // potentially reading massive data unnecessarily.
+                    // potentially reading massive data unnecessarily, or waiting on a server which isn't writing.
+                    ExecRuntime runtime = HttpClientExecRuntimeAttributeInterceptor.get(context);
+                    limitSocketTimeout(runtime, context);
                     if (hasSubstantialRemainingData(response)) {
-                        ExecRuntime runtime = HttpClientExecRuntimeAttributeInterceptor.get(context);
                         if (runtime != null) {
                             runtime.discardEndpoint();
                             // Constructing the new metrics component in the unexpected case is more efficient than
@@ -419,7 +427,21 @@ final class ApacheHttpClientBlockingChannel implements BlockingChannel {
     }
 
     /**
-     * Checks if there is remaining data in the stream, note that this is a
+     * Prevents reads from the response from blocking for the configured read timeout, which may be several minutes.
+     * There's no need to restore the original value, the client sets the socket timeout before each request.
+     */
+    private static void limitSocketTimeout(@Nullable ExecRuntime runtime, HttpClientContext context) {
+        // Once the endpoint has been released, the connection may already be in use by another request.
+        if (runtime != null && runtime.isEndpointAcquired()) {
+            HttpClientConnection connection = HttpClientConnectionAttribute.get(context);
+            if (connection != null) {
+                connection.setSocketTimeout(REMAINING_CONTENT_TIMEOUT);
+            }
+        }
+    }
+
+    /**
+     * Checks if there is remaining data in the stream, or the server is too slow to tell. Note that this is a
      * destructive operation which should only occur in order to close the stream.
      */
     private static boolean hasSubstantialRemainingData(CloseableHttpResponse response) {
@@ -434,8 +456,20 @@ final class ApacheHttpClientBlockingChannel implements BlockingChannel {
             if (stream.read() == -1) {
                 return false;
             }
-            return REMAINING_CONTENT_CONNECTION_DISCARD_THRESHOLD
-                    == ByteStreams.exhaust(ByteStreams.limit(stream, REMAINING_CONTENT_CONNECTION_DISCARD_THRESHOLD));
+            // The socket timeout only applies to individual reads, so the total duration must be limited as well.
+            long startNanos = System.nanoTime();
+            byte[] buffer = new byte[8 * 1024];
+            int remaining = REMAINING_CONTENT_CONNECTION_DISCARD_THRESHOLD;
+            while (remaining > 0 && System.nanoTime() - startNanos < REMAINING_CONTENT_TIMEOUT.toNanoseconds()) {
+                int read = stream.read(buffer, 0, Math.min(buffer.length, remaining));
+                if (read == -1) {
+                    return false;
+                }
+                remaining -= read;
+            }
+            return true;
+        } catch (SocketTimeoutException ignored) {
+            return true;
         } catch (Throwable ignored) {
             return false;
         }
