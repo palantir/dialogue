@@ -58,8 +58,9 @@ enum BinaryEncoding implements Encoding {
     }
 
     @Override
-    public boolean supportsContentType(String contentType) {
-        return Encodings.matchesContentType(CONTENT_TYPE, contentType);
+    public boolean supportsContentType(String _contentType) {
+        // Any content can be read as a stream of bytes, even if a more specific type describes it.
+        return true;
     }
 
     @Override
