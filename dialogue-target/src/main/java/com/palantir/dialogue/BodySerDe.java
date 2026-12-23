@@ -46,7 +46,8 @@ public interface BodySerDe {
     Deserializer<Void> emptyBodyDeserializer(ExceptionDeserializerArgs<Void> exceptionDeserializerArgs);
 
     /**
-     * Returns a {@link Deserializer} that reads an {@link InputStream} from the {@link Response} body.
+     * Returns a {@link Deserializer} that reads an {@link InputStream} from the {@link Response} body,
+     * regardless of the response content type.
      * <p>
      * This method is named <pre>inputStreamDeserializer</pre> not <pre>binaryDeserializer</pre>
      * to support future streaming binary bindings without conflicting method signatures.

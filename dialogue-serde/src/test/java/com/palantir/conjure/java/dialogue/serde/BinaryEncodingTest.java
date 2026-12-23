@@ -26,6 +26,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class BinaryEncodingTest {
 
@@ -76,5 +78,28 @@ public class BinaryEncodingTest {
                         "Response#close was never called, but no big deal because the body is the only resource worth"
                                 + " closing")
                 .isFalse();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"image/png", "application/pdf", "text/csv; charset=utf-8", "application/json"})
+    public void testBinary_anyContentType(String contentType) throws IOException {
+        BodySerDe serializers = new ConjureBodySerDe(
+                ImmutableList.of(WeightedEncoding.of(new ConjureBodySerDeTest.StubEncoding("application/json"))),
+                Encodings.emptyContainerDeserializer(),
+                DefaultConjureRuntime.DEFAULT_SERDE_CACHE_SPEC);
+
+        TestResponse response = TestResponse.withBody("file contents").code(200).contentType(contentType);
+        try (InputStream deserialized = serializers.inputStreamDeserializer().deserialize(response)) {
+            assertThat(deserialized).hasContent("file contents");
+        }
+
+        TestResponse optionalResponse =
+                TestResponse.withBody("file contents").code(200).contentType(contentType);
+        try (InputStream deserialized = serializers
+                .optionalInputStreamDeserializer()
+                .deserialize(optionalResponse)
+                .orElseThrow()) {
+            assertThat(deserialized).hasContent("file contents");
+        }
     }
 }
