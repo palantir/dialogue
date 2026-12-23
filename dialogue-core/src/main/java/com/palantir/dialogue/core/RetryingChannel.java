@@ -283,6 +283,7 @@ final class RetryingChannel implements EndpointChannel {
         private final Request request;
         private final Optional<SafeRuntimeException> callsiteStacktrace;
         private final DetachedSpan span = DetachedSpan.start("Dialogue-RetryingChannel");
+        private final long startNanos = System.nanoTime();
         private int failures = 0;
         // Set once any attempt reports that retries were already exhausted at or below the server; later retries
         // are diagnostic.
@@ -401,7 +402,7 @@ final class RetryingChannel implements EndpointChannel {
                 // Retries exhausted due to throwable
                 exhaustedDueToThrowable.apply(clientSideThrowable).inc();
                 if (retryable) {
-                    RetriesExhausted.addDiagnostic(clientSideThrowable);
+                    RetriesExhausted.addDiagnostic(clientSideThrowable, failures, elapsed());
                 }
             }
             return Futures.immediateFailedFuture(clientSideThrowable);
@@ -435,7 +436,11 @@ final class RetryingChannel implements EndpointChannel {
             exhaustedCounter.inc();
             infoLogRetriesExhausted(response);
             // not closing response because ConjureBodySerde will need to deserialize it
-            return Futures.immediateFuture(RetriesExhausted.withHeader(response));
+            return Futures.immediateFuture(RetriesExhausted.withHeaders(response, failures, elapsed()));
+        }
+
+        private Duration elapsed() {
+            return Duration.ofNanos(System.nanoTime() - startNanos);
         }
 
         @SuppressWarnings({"FutureReturnValueIgnored", "CheckReturnValue"})

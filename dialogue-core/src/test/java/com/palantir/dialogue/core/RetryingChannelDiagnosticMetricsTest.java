@@ -91,7 +91,12 @@ final class RetryingChannelDiagnosticMetricsTest {
 
         ListenableFuture<Response> result = retryer(3, Duration.ZERO).execute(REQUEST);
 
-        assertThat(result).succeedsWithin(Duration.ZERO).isSameAs(terminalResponse);
+        assertThat(result).succeedsWithin(Duration.ZERO).satisfies(response -> {
+            assertThat(response.body()).isSameAs(terminalResponse.body());
+            assertThat(Responses.hasRetriesExhaustedHeader(response)).isTrue();
+            assertThat(response.getFirstHeader(Responses.RETRIES_FAILED_ATTEMPTS))
+                    .hasValue("4");
+        });
         verify(delegate, times(4)).execute(REQUEST);
         assertDiagnosticMetrics(0, 0, 3, 1);
     }
@@ -130,7 +135,9 @@ final class RetryingChannelDiagnosticMetricsTest {
                 .isInstanceOfSatisfying(
                         SafeLoggable.class,
                         diagnostic -> assertThat(diagnostic.getArgs())
-                                .containsExactly(SafeArg.of(Responses.RETRIES_EXHAUSTED, "true")));
+                                .contains(
+                                        SafeArg.of(Responses.RETRIES_EXHAUSTED, "true"),
+                                        SafeArg.of(Responses.RETRIES_FAILED_ATTEMPTS, "2")));
         verify(delegate, times(2)).execute(REQUEST);
         assertDiagnosticMetrics(0, 0, 1, 1);
     }

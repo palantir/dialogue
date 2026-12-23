@@ -37,6 +37,12 @@ final class Responses {
     @VisibleForTesting
     static final String RETRIES_EXHAUSTED = "Dialogue-Retries-Exhausted";
 
+    @VisibleForTesting
+    static final String RETRIES_FAILED_ATTEMPTS = "Dialogue-Retries-Failed-Attempts";
+
+    @VisibleForTesting
+    static final String RETRIES_DURATION_MILLIS = "Dialogue-Retries-Duration-Millis";
+
     static boolean isRetryOther(@Nullable Response response) {
         // Note that a 308 status may be a non-retryable signal, for instance google sometimes
         // uses a '308 Resume Incomplete', so we must verify the presence of a Location header
