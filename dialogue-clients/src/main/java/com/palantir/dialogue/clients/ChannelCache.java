@@ -119,6 +119,7 @@ final class ChannelCache {
             ServiceConfiguration serviceConf,
             @Safe String channelName,
             Optional<OverrideHostIndex> overrideHostIndex) {
+        reloadingParams.idleConnectionCloser().ifPresent(closer -> closer.register(this, channelName));
         if (log.isWarnEnabled()) {
             long estimatedSize = channelCache.estimatedSize();
             if (estimatedSize >= MAX_CACHED_CHANNELS * 0.75) {
@@ -190,6 +191,14 @@ final class ChannelCache {
                 .deadlineEnforcement(channelCacheRequest.deadlineEnforcement());
         channelCacheRequest.concurrencyLimiterExponentialRamp().ifPresent(builder::concurrencyLimiterExponentialRamp);
         return builder.build();
+    }
+
+    /** Closes the idle pooled connections of the Apache client for {@code channelName}, if there is one. */
+    void closeIdleConnections(String channelName) {
+        ApacheCacheEntry entry = apacheCache.get(channelName);
+        if (entry != null) {
+            entry.client().closeIdleConnections();
+        }
     }
 
     @VisibleForTesting

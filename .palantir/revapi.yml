@@ -365,6 +365,12 @@ acceptedBreaks:
         \ com.palantir.dialogue.clients.DialogueClients.ReloadingFactory::withConcurrencyLimiterExponentialRamp(int)"
       justification: "Experimental @Beta API: add an overload to configure the initial\
         \ limit"
+  "6.60.0":
+    com.palantir.dialogue:dialogue-clients:
+    - code: "java.method.addedToInterface"
+      new: "method com.palantir.dialogue.clients.DialogueClients.ReloadingFactory\
+        \ com.palantir.dialogue.clients.DialogueClients.ReloadingFactory::withIdleConnectionCloser(com.palantir.dialogue.clients.IdleConnectionCloser)"
+      justification: "ReloadingClientFactory is meant to be consumed, not implemented"
   "6.7.0":
     com.palantir.dialogue:dialogue-target:
     - code: "java.class.removed"
