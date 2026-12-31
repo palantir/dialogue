@@ -25,7 +25,11 @@ import com.google.common.collect.ImmutableMultimap;
 import com.palantir.logsafe.exceptions.SafeNullPointerException;
 import com.palantir.tokens.auth.AuthHeader;
 import com.palantir.tokens.auth.BearerToken;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import org.junit.jupiter.api.Test;
 
 public final class RequestTest {
@@ -79,6 +83,84 @@ public final class RequestTest {
                         .putAll("accept-encoding", "bar", "baz")
                         .putAll("another-header", "another-value")
                         .build());
+    }
+
+    @Test
+    void derived_requests_preserve_header_order_and_first_spelling() {
+        Request original = Request.builder()
+                .putHeaderParams("z", "last")
+                .putHeaderParams("X-Example", "first")
+                .build();
+        Request derived = Request.builder()
+                .from(original)
+                .putHeaderParams("x-example", "second")
+                .putHeaderParams("a", "before")
+                .putHeaderParams("X-EXAMPLE", "third")
+                .build();
+
+        assertThat(derived.headerParams().containsKey("X-examplE")).isTrue();
+        assertThat(derived.headerParams().get("x-Example")).containsExactly("first", "second", "third");
+        List<String> entries = new ArrayList<>();
+        derived.headerParams().forEach((key, value) -> entries.add(key + "=" + value));
+        assertThat(entries)
+                .containsExactly("a=before", "X-Example=first", "X-Example=second", "X-Example=third", "z=last");
+        assertThat(derived.attachments()).isSameAs(original.attachments());
+        assertThat(original.headerParams().get("x-example")).containsExactly("first");
+        assertThatThrownBy(() -> derived.headerParams().put("other", "value"))
+                .isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> derived.headerParams().get("X-Example").clear())
+                .isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
+    void repeated_header_additions_match_case_insensitive_multimap() {
+        Request request = Request.builder().build();
+        Map<String, List<String>> expected = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (int index = 0; index < 64; index++) {
+            String key = (index % 2 == 0 ? "Name-" : "name-") + (index * 7 % 13);
+            String value = Integer.toString(index);
+            expected.computeIfAbsent(key, _key -> new ArrayList<>()).add(value);
+            request =
+                    Request.builder().from(request).putHeaderParams(key, value).build();
+
+            assertThat(request.headerParams().asMap()).isEqualTo(expected);
+            assertThat(request.headerParams().size()).isEqualTo(index + 1);
+            List<String> actual = new ArrayList<>();
+            request.headerParams().forEach((name, entry) -> actual.add(name + "=" + entry));
+            List<String> ordered = new ArrayList<>();
+            expected.forEach((name, values) -> values.forEach(entry -> ordered.add(name + "=" + entry)));
+            assertThat(actual).isEqualTo(ordered);
+        }
+    }
+
+    @Test
+    void reusing_builder_does_not_modify_built_headers() {
+        Request.Builder builder = Request.builder().putHeaderParams("X", "one", "two");
+        Request first = builder.build();
+        Request second = builder.putHeaderParams("x", "three").build();
+        Request third =
+                builder.headerParams(ImmutableListMultimap.of("Y", "other")).build();
+
+        assertThat(first.headerParams()).isEqualTo(ImmutableListMultimap.of("X", "one", "X", "two"));
+        assertThat(second.headerParams()).isEqualTo(ImmutableListMultimap.of("X", "one", "X", "two", "X", "three"));
+        assertThat(third.headerParams()).isEqualTo(ImmutableListMultimap.of("Y", "other"));
+    }
+
+    @Test
+    void bulk_appends_preserve_earlier_headers_and_independent_attempts() {
+        Request request = Request.builder().putHeaderParams("A", "common").build();
+        Request first = Request.builder()
+                .from(request)
+                .putHeaderParams("a", "first")
+                .putAllHeaderParams(ImmutableListMultimap.of("A", "second", "Z", "last"))
+                .build();
+        Request retry =
+                Request.builder().from(request).putHeaderParams("a", "retry").build();
+
+        assertThat(first.headerParams())
+                .isEqualTo(ImmutableListMultimap.of("A", "common", "A", "first", "A", "second", "Z", "last"));
+        assertThat(retry.headerParams()).isEqualTo(ImmutableListMultimap.of("A", "common", "A", "retry"));
+        assertThat(request.headerParams()).isEqualTo(ImmutableListMultimap.of("A", "common"));
     }
 
     @Test
