@@ -172,6 +172,7 @@ public final class Request {
             Preconditions.checkNotNull(existing, "Request.build().from() requires a non-null instance");
 
             headerParams = existing.headerParams;
+            mutableCollectionsBitSet &= ~MUTABLE_HEADERS_MASK;
             queryParams = existing.queryParams;
             pathParams = existing.pathParams;
             attachments = existing.attachments;
