@@ -17,6 +17,7 @@
 package com.palantir.dialogue.core;
 
 import com.google.common.base.Splitter;
+import com.google.common.collect.ImmutableList;
 import com.palantir.conjure.java.client.config.NodeSelectionStrategy;
 import com.palantir.logsafe.SafeArg;
 import com.palantir.logsafe.logger.SafeLogger;
@@ -37,17 +38,30 @@ enum DialogueNodeSelectionStrategy {
     private static final SafeLogger log = SafeLoggerFactory.get(DialogueNodeSelectionStrategy.class);
     private static final Splitter SPLITTER = Splitter.on(",").trimResults().omitEmptyStrings();
 
+    private final ImmutableList<DialogueNodeSelectionStrategy> singleton = ImmutableList.of(this);
+
     static List<DialogueNodeSelectionStrategy> fromHeader(String header) {
-        return SPLITTER.splitToStream(header)
-                .map(DialogueNodeSelectionStrategy::safeValueOf)
-                .toList();
+        DialogueNodeSelectionStrategy single = parseStrategy(header);
+        if (single != UNKNOWN) {
+            return single.singleton;
+        }
+
+        ImmutableList.Builder<DialogueNodeSelectionStrategy> result = ImmutableList.builder();
+        for (String value : SPLITTER.split(header)) {
+            DialogueNodeSelectionStrategy strategy = parseStrategy(value);
+            if (strategy == UNKNOWN) {
+                log.info("Received unknown selection strategy {}", SafeArg.of("strategy", value));
+            }
+            result.add(strategy);
+        }
+        return result.build();
     }
 
     /**
      * We allow server-determined headers to access some incubating dialogue-specific strategies (e.g. BALANCED_RTT)
      * which users can't normally configure.
      */
-    private static DialogueNodeSelectionStrategy safeValueOf(String string) {
+    private static DialogueNodeSelectionStrategy parseStrategy(String string) {
         if ("PIN_UNTIL_ERROR".equalsIgnoreCase(string)) {
             return PIN_UNTIL_ERROR;
         }
@@ -57,7 +71,6 @@ enum DialogueNodeSelectionStrategy {
         if ("BALANCED".equalsIgnoreCase(string)) {
             return BALANCED;
         }
-        log.info("Received unknown selection strategy {}", SafeArg.of("strategy", string));
         return UNKNOWN;
     }
 
