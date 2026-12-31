@@ -322,7 +322,12 @@ public final class Request {
         }
 
         private ListMultimap<String, String> unmodifiableHeaderParams() {
-            return isHeaderMutable() ? Multimaps.unmodifiableListMultimap(headerParams) : headerParams;
+            if (isHeaderMutable()) {
+                // Subsequent builder writes must copy the headers shared with this request.
+                headerParams = Multimaps.unmodifiableListMultimap(headerParams);
+                mutableCollectionsBitSet &= ~MUTABLE_HEADERS_MASK;
+            }
+            return headerParams;
         }
 
         private ListMultimap<String, String> unmodifiableQueryParams() {
