@@ -24,10 +24,13 @@ import org.openjdk.jmh.annotations.Fork;
 import org.openjdk.jmh.annotations.Measurement;
 import org.openjdk.jmh.annotations.Mode;
 import org.openjdk.jmh.annotations.OutputTimeUnit;
+import org.openjdk.jmh.annotations.Param;
 import org.openjdk.jmh.annotations.Scope;
+import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.Threads;
 import org.openjdk.jmh.annotations.Warmup;
+import org.openjdk.jmh.infra.Blackhole;
 import org.openjdk.jmh.runner.Runner;
 import org.openjdk.jmh.runner.options.Options;
 import org.openjdk.jmh.runner.options.OptionsBuilder;
@@ -74,6 +77,54 @@ public class RequestBuilderBenchmark {
                 .from(nonEmpty)
                 .putHeaderParams("user-agent", "hello")
                 .build();
+    }
+
+    @State(Scope.Benchmark)
+    public static class Attempt {
+        @Param({"0", "5", "32"})
+        public int initialHeaders;
+
+        private Request request;
+
+        @Setup
+        public void before() {
+            Request.Builder builder = Request.builder();
+            for (int index = 0; index < initialHeaders; index++) {
+                builder.putHeaderParams("header-" + index, "value");
+            }
+            request = builder.build();
+        }
+    }
+
+    @Threads(1)
+    @Benchmark
+    public Request addAttemptHeaders(Attempt attempt, Blackhole blackhole) {
+        // Preserve the separate snapshots produced by retry, user-agent, deadline and tracing channels.
+        Request retry = Request.builder()
+                .from(attempt.request)
+                .putHeaderParams("Client-Can-Retry", "true")
+                .build();
+        Request userAgent = Request.builder()
+                .from(retry)
+                .putHeaderParams("user-agent", "example/1.0")
+                .build();
+        Request deadline = Request.builder()
+                .from(userAgent)
+                .putHeaderParams("Expect-Within", "60.000")
+                .putHeaderParams("Expect-Within-Enforced", "true")
+                .build();
+        Request traced = Request.builder()
+                .from(deadline)
+                .putHeaderParams("X-B3-TraceId", "trace")
+                .putHeaderParams("X-B3-SpanId", "span")
+                .putHeaderParams("X-B3-Sampled", "1")
+                .build();
+        // HC5 iterates every header before sending the request.
+        traced.headerParams().forEach((name, value) -> {
+            blackhole.consume(name);
+            blackhole.consume(value);
+        });
+        return traced;
     }
 
     public static void main(String[] _args) throws Exception {
