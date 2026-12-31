@@ -86,6 +86,19 @@ public final class RequestTest {
     }
 
     @Test
+    void from_after_bulk_header_writes_supports_further_appends() {
+        Request original = Request.builder().putHeaderParams("A", "base").build();
+        Request derived = Request.builder()
+                .putHeaderParams("X", "old1", "old2")
+                .from(original)
+                .putHeaderParams("Y", "new")
+                .build();
+
+        assertThat(derived.headerParams()).isEqualTo(ImmutableListMultimap.of("A", "base", "Y", "new"));
+        assertThat(original.headerParams()).isEqualTo(ImmutableListMultimap.of("A", "base"));
+    }
+
+    @Test
     void derived_requests_preserve_header_order_and_first_spelling() {
         Request original = Request.builder()
                 .putHeaderParams("z", "last")
