@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import javax.annotation.concurrent.GuardedBy;
 import javax.annotation.concurrent.ThreadSafe;
@@ -40,15 +41,17 @@ import org.jspecify.annotations.Nullable;
 
 final class StickyEndpointChannels2 implements Supplier<Channel> {
 
-    private final Supplier<EndpointChannelFactory> delegate;
+    private final Supplier<Channel> queueOverrideSupplier;
+    private final EndpointChannelFactory delegate;
 
-    StickyEndpointChannels2(Supplier<EndpointChannelFactory> endpointChannelFactory) {
-        this.delegate = endpointChannelFactory;
+    private StickyEndpointChannels2(Supplier<Channel> queueOverrideSupplier, EndpointChannelFactory delegate) {
+        this.queueOverrideSupplier = queueOverrideSupplier;
+        this.delegate = delegate;
     }
 
     @Override
     public Channel get() {
-        return new StickyChannel2(delegate.get());
+        return new StickyChannel2(delegate, queueOverrideSupplier.get());
     }
 
     @Override
@@ -57,9 +60,8 @@ final class StickyEndpointChannels2 implements Supplier<Channel> {
     }
 
     static Supplier<Channel> create(Config cf, LimitedChannel nodeSelectionChannel, EndpointChannelFactory delegate) {
-        Supplier<Channel> queueOverrideSupplier = new QueueOverrideSupplier(cf, nodeSelectionChannel);
         return new StickyEndpointChannels2(
-                new StickyEndpointChannels2EndpointFactorySupplier(queueOverrideSupplier, delegate));
+                new QueueOverrideSupplier(cf, nodeSelectionChannel), new SharedEndpointChannelFactory(delegate));
     }
 
     private static final class QueueOverrideSupplier implements Supplier<Channel> {
@@ -90,49 +92,34 @@ final class StickyEndpointChannels2 implements Supplier<Channel> {
         }
     }
 
-    private static final class StickyEndpointChannels2EndpointFactorySupplier
-            implements Supplier<EndpointChannelFactory> {
-
-        private final Supplier<Channel> queueOverrideSupplier;
-        private final EndpointChannelFactory delegate;
+    private static final class SharedEndpointChannelFactory implements EndpointChannelFactory {
+        private final Function<Endpoint, EndpointChannel> delegate;
 
         // Sticky sessions may be created at a high rate, so the delegate chain is shared between sessions.
         // Only enum endpoints are cached: they are finite, while other Endpoint instances may be created per call.
         private final Map<Endpoint, EndpointChannel> enumEndpointChannels = new ConcurrentHashMap<>();
 
-        StickyEndpointChannels2EndpointFactorySupplier(
-                Supplier<Channel> queueOverrideSupplier, EndpointChannelFactory delegate) {
-            this.queueOverrideSupplier = queueOverrideSupplier;
-            this.delegate = delegate;
+        SharedEndpointChannelFactory(EndpointChannelFactory delegate) {
+            this.delegate = delegate::endpoint;
         }
 
         @Override
-        public EndpointChannelFactory get() {
-            Channel queueOverride = queueOverrideSupplier.get();
-            return endpoint -> {
-                EndpointChannel endpointChannel = delegateEndpoint(endpoint);
-                return (EndpointChannel) request -> {
-                    QueueAttachments.setQueueOverride(request, queueOverride);
-                    return endpointChannel.execute(request);
-                };
-            };
-        }
-
-        private EndpointChannel delegateEndpoint(Endpoint endpoint) {
+        public EndpointChannel endpoint(Endpoint endpoint) {
             if (endpoint instanceof Enum<?>) {
-                return enumEndpointChannels.computeIfAbsent(endpoint, delegate::endpoint);
+                return enumEndpointChannels.computeIfAbsent(endpoint, delegate);
             }
-            return delegate.endpoint(endpoint);
+            return delegate.apply(endpoint);
         }
     }
 
     private static final class StickyChannel2 implements EndpointChannelFactory, Channel {
 
         private final EndpointChannelFactory channelFactory;
-        private final StickyRouter router = new StickyRouter();
+        private final StickyRouter router;
 
-        private StickyChannel2(EndpointChannelFactory channelFactory) {
+        private StickyChannel2(EndpointChannelFactory channelFactory, Channel queueOverride) {
             this.channelFactory = channelFactory;
+            this.router = new StickyRouter(queueOverride);
         }
 
         @Override
@@ -142,7 +129,7 @@ final class StickyEndpointChannels2 implements Supplier<Channel> {
 
         @Override
         public ListenableFuture<Response> execute(Endpoint endpoint, Request request) {
-            return endpoint(endpoint).execute(request);
+            return router.execute(request, channelFactory.endpoint(endpoint));
         }
 
         @Override
@@ -154,12 +141,18 @@ final class StickyEndpointChannels2 implements Supplier<Channel> {
     @ThreadSafe
     private static final class StickyRouter {
 
+        private final Channel queueOverride;
+
         @Nullable
         private volatile Consumer<Request> stickyTarget;
 
         @Nullable
         @GuardedBy("this")
         private volatile ListenableFuture<Response> callInFlight;
+
+        StickyRouter(Channel queueOverride) {
+            this.queueOverride = queueOverride;
+        }
 
         public ListenableFuture<Response> execute(Request request, EndpointChannel endpointChannel) {
             if (stickyTarget != null) {
@@ -173,8 +166,9 @@ final class StickyEndpointChannels2 implements Supplier<Channel> {
 
                 ListenableFuture<Response> callInFlightSnapshot = callInFlight;
                 if (callInFlightSnapshot == null) {
+                    StickyAttachments.requestStickyToken(request);
                     ListenableFuture<Response> executeWithStickyTokenResult =
-                            executeWithStickyToken(request, endpointChannel);
+                            executeWithQueueOverride(request, endpointChannel);
                     // callInFlight must be updated prior to adding the callback, otherwise a quick completion
                     // may unset 'callInFlight' before it has been set in the first place!
                     SettableFuture<Response> result = SettableFuture.create();
@@ -248,15 +242,15 @@ final class StickyEndpointChannels2 implements Supplier<Channel> {
             callInFlight = null;
         }
 
-        private static ListenableFuture<Response> executeWithStickyToken(
-                Request request, EndpointChannel endpointChannel) {
-            StickyAttachments.requestStickyToken(request);
-            return endpointChannel.execute(request);
+        private ListenableFuture<Response> executeWithStickyTarget(
+                Consumer<Request> target, Request request, EndpointChannel endpointChannel) {
+            target.accept(request);
+            return executeWithQueueOverride(request, endpointChannel);
         }
 
-        private static ListenableFuture<Response> executeWithStickyTarget(
-                Consumer<Request> stickyTarget, Request request, EndpointChannel endpointChannel) {
-            stickyTarget.accept(request);
+        private ListenableFuture<Response> executeWithQueueOverride(Request request, EndpointChannel endpointChannel) {
+            // Attach the session queue only when dispatching, after any wait for the sticky target.
+            QueueAttachments.setQueueOverride(request, queueOverride);
             return endpointChannel.execute(request);
         }
     }
