@@ -17,6 +17,7 @@
 package com.palantir.dialogue;
 
 import com.google.common.collect.ArrayListMultimap;
+import com.google.common.collect.ForwardingListMultimap;
 import com.google.common.collect.ImmutableListMultimap;
 import com.google.common.collect.ListMultimap;
 import com.google.common.collect.Multimap;
@@ -30,6 +31,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.function.BiConsumer;
 import javax.annotation.concurrent.NotThreadSafe;
 import javax.annotation.concurrent.ThreadSafe;
 import org.jspecify.annotations.NonNull;
@@ -143,6 +145,87 @@ public final class Request {
         return new Builder();
     }
 
+    /**
+     * Channels typically append one or two headers and pass the request on. Store small snapshots as sorted
+     * name/value pairs, preserving TreeMap order and the spelling of the first occurrence. The channel checks
+     * and transport iteration can use the array directly. Other views use the same multimap as large requests.
+     */
+    @SuppressWarnings("checkstyle:IllegalType") // Inherit Guava's delegation for the full ListMultimap interface.
+    private static final class CompactHeaders extends ForwardingListMultimap<String, String> {
+        // Bound the cost of linear scans and repeated array copies. Bulk writes use the regular builder.
+        private static final int MAX_ENTRIES = 16;
+
+        private final String[] pairs;
+
+        @Nullable
+        private volatile ListMultimap<String, String> materialized;
+
+        CompactHeaders(ListMultimap<String, String> headers, String name, String value) {
+            int end = 2 * headers.size();
+            pairs = new String[end + 2];
+            if (headers instanceof CompactHeaders compact) {
+                System.arraycopy(compact.pairs, 0, pairs, 0, end);
+            } else if (!headers.isEmpty()) {
+                int index = 0;
+                for (Map.Entry<String, String> entry : headers.entries()) {
+                    pairs[index++] = entry.getKey();
+                    pairs[index++] = entry.getValue();
+                }
+            }
+
+            int insertion = end;
+            while (insertion > 0 && pairs[insertion - 2].compareToIgnoreCase(name) > 0) {
+                insertion -= 2;
+            }
+            System.arraycopy(pairs, insertion, pairs, insertion + 2, end - insertion);
+            pairs[insertion] =
+                    insertion > 0 && pairs[insertion - 2].equalsIgnoreCase(name) ? pairs[insertion - 2] : name;
+            pairs[insertion + 1] = value;
+        }
+
+        @Override
+        public int size() {
+            return pairs.length / 2;
+        }
+
+        @Override
+        public boolean isEmpty() {
+            return pairs.length == 0;
+        }
+
+        @Override
+        public boolean containsKey(@Nullable Object key) {
+            if (!(key instanceof String name)) {
+                return delegate().containsKey(key);
+            }
+            for (int index = 0; index < pairs.length; index += 2) {
+                if (name.equalsIgnoreCase(pairs[index])) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        @Override
+        public void forEach(BiConsumer<? super String, ? super String> action) {
+            for (int index = 0; index < pairs.length; index += 2) {
+                action.accept(pairs[index], pairs[index + 1]);
+            }
+        }
+
+        @Override
+        protected ListMultimap<String, String> delegate() {
+            ListMultimap<String, String> result = materialized;
+            if (result == null) {
+                ListMultimap<String, String> mutable = Builder.newHeaderParams();
+                forEach(mutable::put);
+                result = Multimaps.unmodifiableListMultimap(mutable);
+                materialized = result;
+            }
+            return result;
+        }
+    }
+
     @NotThreadSafe
     public static final class Builder {
 
@@ -172,6 +255,7 @@ public final class Request {
             Preconditions.checkNotNull(existing, "Request.build().from() requires a non-null instance");
 
             headerParams = existing.headerParams;
+            mutableCollectionsBitSet &= ~MUTABLE_HEADERS_MASK;
             queryParams = existing.queryParams;
             pathParams = existing.pathParams;
             attachments = existing.attachments;
@@ -189,7 +273,11 @@ public final class Request {
 
         public Request.Builder putHeaderParams(String key, String value) {
             Preconditions.checkNotNull(key, "Header name must not be null");
-            mutableHeaderParams().put(key, value);
+            if (!isHeaderMutable() && headerParams.size() < CompactHeaders.MAX_ENTRIES) {
+                headerParams = new CompactHeaders(headerParams, key, value);
+            } else {
+                mutableHeaderParams().put(key, value);
+            }
             return this;
         }
 
@@ -291,11 +379,14 @@ public final class Request {
             return this;
         }
 
+        private static ListMultimap<String, String> newHeaderParams() {
+            return Multimaps.newListMultimap(new TreeMap<>(String.CASE_INSENSITIVE_ORDER), MAP_VALUE_FACTORY);
+        }
+
         private ListMultimap<String, String> mutableHeaderParams() {
             if (!isHeaderMutable()) {
                 setHeaderMutable();
-                ListMultimap<String, String> mutable =
-                        Multimaps.newListMultimap(new TreeMap<>(String.CASE_INSENSITIVE_ORDER), MAP_VALUE_FACTORY);
+                ListMultimap<String, String> mutable = newHeaderParams();
                 if (!headerParams.isEmpty()) {
                     // Outperforms mutable.putAll(headerParams)
                     headerParams.forEach(mutable::put);
@@ -322,7 +413,12 @@ public final class Request {
         }
 
         private ListMultimap<String, String> unmodifiableHeaderParams() {
-            return isHeaderMutable() ? Multimaps.unmodifiableListMultimap(headerParams) : headerParams;
+            if (isHeaderMutable()) {
+                // Subsequent builder writes must copy the headers shared with this request.
+                headerParams = Multimaps.unmodifiableListMultimap(headerParams);
+                mutableCollectionsBitSet &= ~MUTABLE_HEADERS_MASK;
+            }
+            return headerParams;
         }
 
         private ListMultimap<String, String> unmodifiableQueryParams() {
