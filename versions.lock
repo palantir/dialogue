@@ -54,9 +54,9 @@ com.palantir.conjure.java.runtime:keystores:8.54.0 (2 constraints: 651937de)
 
 com.palantir.deadlines:deadlines:0.32.0 (1 constraints: 3705313b)
 
-com.palantir.goethe:goethe:0.32.0 (1 constraints: 3705313b)
+com.palantir.goethe:goethe:0.33.0 (1 constraints: 3805343b)
 
-com.palantir.javapoet:javapoet:0.24.0 (2 constraints: 2c1161ee)
+com.palantir.javapoet:javapoet:0.24.0 (2 constraints: 2d1164ee)
 
 com.palantir.refreshable:refreshable:2.21.0 (2 constraints: 4d1919db)
 
