@@ -29,6 +29,26 @@ class DialogueNodeSelectionStrategyTest {
     }
 
     @Test
+    void parses_each_known_strategy_case_insensitively() {
+        assertThat(DialogueNodeSelectionStrategy.fromHeader("balanced"))
+                .containsExactly(DialogueNodeSelectionStrategy.BALANCED);
+        assertThat(DialogueNodeSelectionStrategy.fromHeader("PIN_UNTIL_ERROR"))
+                .containsExactly(DialogueNodeSelectionStrategy.PIN_UNTIL_ERROR);
+        assertThat(DialogueNodeSelectionStrategy.fromHeader("Pin_Until_Error_Without_Reshuffle"))
+                .containsExactly(DialogueNodeSelectionStrategy.PIN_UNTIL_ERROR_WITHOUT_RESHUFFLE);
+    }
+
+    @Test
+    void ignores_empty_entries_and_preserves_unknowns_and_duplicates() {
+        assertThat(DialogueNodeSelectionStrategy.fromHeader(" , , ")).isEmpty();
+        assertThat(DialogueNodeSelectionStrategy.fromHeader(" , BALANCED , future, , balanced,"))
+                .containsExactly(
+                        DialogueNodeSelectionStrategy.BALANCED,
+                        DialogueNodeSelectionStrategy.UNKNOWN,
+                        DialogueNodeSelectionStrategy.BALANCED);
+    }
+
+    @Test
     void parses_multiple_strategies() {
         assertThat(DialogueNodeSelectionStrategy.fromHeader("BALANCED, PIN_UNTIL_ERROR"))
                 .containsExactly(DialogueNodeSelectionStrategy.BALANCED, DialogueNodeSelectionStrategy.PIN_UNTIL_ERROR);
