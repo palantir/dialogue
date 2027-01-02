@@ -152,6 +152,27 @@ public final class StickyEndpointChannels2Test {
     }
 
     @Test
+    public void bound_endpoint_uses_the_session_queue_only_when_dispatched() throws ExecutionException {
+        Channel channel = sticky.get();
+        EndpointChannel bound = ((EndpointChannelFactory) channel).endpoint(TestEndpoint.POST);
+        TestHarness first =
+                new TestHarness(channel).expectAddStickyTokenRequest().execute().assertNotDone();
+        Channel queue = QueueAttachments.getQueueOverride(first.rawRequest);
+        assertThat(queue).isNotNull();
+
+        Request request = Request.builder().build();
+        TestResponse response = new TestResponse();
+        when(endpointChannel.execute(Mockito.same(request))).thenReturn(Futures.immediateFuture(response));
+        ListenableFuture<Response> queued = bound.execute(request);
+        assertThat(queued).isNotDone();
+        assertThat(QueueAttachments.getQueueOverride(request)).isNull();
+
+        first.setResponse().assertDoneSuccessful();
+        assertThat(Futures.getDone(queued)).isSameAs(response);
+        assertThat(QueueAttachments.getQueueOverride(request)).isSameAs(queue);
+    }
+
+    @Test
     public void on_failure_next_request_is_executed() {
         Channel channel = sticky.get();
 
