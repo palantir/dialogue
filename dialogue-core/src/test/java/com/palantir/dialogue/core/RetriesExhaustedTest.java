@@ -23,6 +23,7 @@ import com.palantir.dialogue.TestResponse;
 import com.palantir.logsafe.SafeArg;
 import com.palantir.logsafe.SafeLoggable;
 import java.io.IOException;
+import java.time.Duration;
 import org.junit.jupiter.api.Test;
 
 final class RetriesExhaustedTest {
@@ -32,15 +33,19 @@ final class RetriesExhaustedTest {
         RuntimeException diagnostic = new RuntimeException("Existing diagnostic");
         first.addSuppressed(diagnostic);
 
-        RetriesExhausted.addDiagnostic(first);
+        RetriesExhausted.addDiagnostic(first, 5, Duration.ofMillis(1234));
         Throwable exhaustionDiagnostic = first.getSuppressed()[1];
-        RetriesExhausted.addDiagnostic(first);
+        RetriesExhausted.addDiagnostic(first, 6, Duration.ofMillis(5678));
 
         assertThat(first.getSuppressed()).containsExactly(diagnostic, exhaustionDiagnostic);
         assertThat(exhaustionDiagnostic.getStackTrace()).isEmpty();
         assertThat(exhaustionDiagnostic).isInstanceOfSatisfying(SafeLoggable.class, loggable -> {
             assertThat(loggable.getLogMessage()).isEqualTo("Dialogue retries exhausted");
-            assertThat(loggable.getArgs()).containsExactly(SafeArg.of(Responses.RETRIES_EXHAUSTED, "true"));
+            assertThat(loggable.getArgs())
+                    .containsExactly(
+                            SafeArg.of("Dialogue-Retries-Exhausted", "true"),
+                            SafeArg.of("Dialogue-Retries-Failed-Attempts", "5"),
+                            SafeArg.of("Dialogue-Retries-Duration-Millis", "1234"));
         });
     }
 
@@ -48,7 +53,7 @@ final class RetriesExhaustedTest {
     void addsHeaderAndPreservesResponseContentsAndLifecycle() {
         TestResponse delegate = TestResponse.withBody("unavailable").code(503).withHeader("Other-Header", "value");
 
-        Response response = RetriesExhausted.withHeader(delegate);
+        Response response = RetriesExhausted.withHeaders(delegate, 5, Duration.ofMillis(1234));
 
         assertThat(response.code()).isEqualTo(503);
         assertThat(response.body()).isSameAs(delegate.body());
@@ -56,6 +61,10 @@ final class RetriesExhaustedTest {
         assertThat(response.getFirstHeader("dialogue-retries-exhausted")).hasValue("true");
         assertThat(response.getFirstHeader("Other-Header")).hasValue("value");
         assertThat(response.headers().get("dialogue-retries-exhausted")).containsExactly("true");
+        assertThat(response.getFirstHeader("dialogue-retries-failed-attempts")).hasValue("5");
+        assertThat(response.headers().get("dialogue-retries-failed-attempts")).containsExactly("5");
+        assertThat(response.getFirstHeader("dialogue-retries-duration-millis")).hasValue("1234");
+        assertThat(response.headers().get("dialogue-retries-duration-millis")).containsExactly("1234");
         assertThat(response.headers().get("other-header")).containsExactly("value");
         assertThat(Responses.hasRetriesExhaustedHeader(delegate)).isFalse();
         assertThat(delegate.isClosed()).isFalse();
@@ -66,10 +75,17 @@ final class RetriesExhaustedTest {
     }
 
     @Test
-    void preservesResponseAlreadyMarkedExhausted() {
-        TestResponse response = new TestResponse().code(503).withHeader(Responses.RETRIES_EXHAUSTED, "TrUe");
+    void replacesValuesFromServerWhichExhaustedItsOwnRetries() {
+        TestResponse delegate = new TestResponse()
+                .code(503)
+                .withHeader("Dialogue-Retries-Exhausted", "TrUe")
+                .withHeader("Dialogue-Retries-Failed-Attempts", "100");
 
-        assertThat(RetriesExhausted.withHeader(response)).isSameAs(response);
+        Response response = RetriesExhausted.withHeaders(delegate, 5, Duration.ofMillis(1234));
+
         assertThat(Responses.hasRetriesExhaustedHeader(response)).isTrue();
+        assertThat(response.headers().get("Dialogue-Retries-Exhausted")).containsExactly("true");
+        assertThat(response.getFirstHeader("Dialogue-Retries-Failed-Attempts")).hasValue("5");
+        assertThat(response.headers().get("Dialogue-Retries-Failed-Attempts")).containsExactly("5");
     }
 }

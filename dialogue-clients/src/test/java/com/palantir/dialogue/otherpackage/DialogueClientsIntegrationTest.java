@@ -44,7 +44,10 @@ import com.palantir.dialogue.clients.DialogueClients.StickyChannelFactory;
 import com.palantir.dialogue.clients.DialogueClients.StickyChannelFactory2;
 import com.palantir.dialogue.example.SampleServiceAsync;
 import com.palantir.dialogue.example.SampleServiceBlocking;
+import com.palantir.logsafe.Arg;
 import com.palantir.logsafe.Preconditions;
+import com.palantir.logsafe.SafeArg;
+import com.palantir.logsafe.SafeLoggable;
 import com.palantir.logsafe.exceptions.SafeIllegalStateException;
 import com.palantir.refreshable.Refreshable;
 import com.palantir.refreshable.SettableRefreshable;
@@ -133,6 +136,29 @@ public class DialogueClientsIntegrationTest {
         assertThatThrownBy(() -> DialogueClients.create(Refreshable.only(null))
                         .getNonReloading(SampleServiceAsync.class, serviceConfig))
                 .hasMessageContaining("userAgent must be specified");
+    }
+
+    @Test
+    void exhausted_retries_report_failed_attempts() {
+        AtomicInteger requests = new AtomicInteger();
+        undertowHandler = exchange -> {
+            requests.incrementAndGet();
+            exchange.setStatusCode(429);
+        };
+        SampleServiceBlocking client = DialogueClients.create(Refreshable.only(scb))
+                .withUserAgent(TestConfigurations.AGENT)
+                .withMaxNumRetries(2)
+                .get(SampleServiceBlocking.class, FOO_SERVICE);
+
+        assertThatThrownBy(client::voidToVoid)
+                .isInstanceOfSatisfying(
+                        QosException.Throttle.class,
+                        exception -> assertThat(exception.getSuppressed())
+                                .filteredOn(SafeLoggable.class::isInstance)
+                                .flatExtracting(suppressed -> ((SafeLoggable) suppressed).getArgs())
+                                .contains(SafeArg.of("Dialogue-Retries-Failed-Attempts", "3"))
+                                .anyMatch(arg -> "Dialogue-Retries-Duration-Millis".equals(((Arg<?>) arg).getName())));
+        assertThat(requests).hasValue(3);
     }
 
     @Test

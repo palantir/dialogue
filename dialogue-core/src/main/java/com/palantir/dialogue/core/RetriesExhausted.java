@@ -26,6 +26,7 @@ import com.palantir.logsafe.Arg;
 import com.palantir.logsafe.SafeArg;
 import com.palantir.logsafe.SafeLoggable;
 import java.io.InputStream;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -38,40 +39,50 @@ import java.util.function.Supplier;
  * An exhausted network failure gets an equivalent diagnostic. A response that already carried the header keeps it, so
  * the signal also passes through hops that did not retry themselves. Servers read the diagnostic from the failure they
  * are about to return and set the header on their own response.
+ *
+ * <p>The number of failed attempts and the time spent on them are recorded in the same way, so that callers can find
+ * them in the diagnostic. These describe the retry loop in this client, not those of any hops below it.
  */
 final class RetriesExhausted {
 
     private RetriesExhausted() {}
 
-    /** Returns {@code response} with the retries-exhausted header, wrapping it unless it already has the header. */
-    static Response withHeader(Response response) {
-        return Responses.hasRetriesExhaustedHeader(response) ? response : new RetriesExhaustedResponse(response);
+    /** Returns {@code response} with the retries-exhausted header, and headers describing the failed attempts. */
+    static Response withHeaders(Response response, int failedAttempts, Duration duration) {
+        return new RetriesExhaustedResponse(response, failedAttempts, duration);
     }
 
     /** Tags an exhausted network failure with the same diagnostic the error decoder records for the header. */
-    static void addDiagnostic(Throwable failure) {
+    static void addDiagnostic(Throwable failure, int failedAttempts, Duration duration) {
         for (Throwable suppressed : failure.getSuppressed()) {
             if (suppressed instanceof RetriesExhaustedDiagnostic) {
                 return;
             }
         }
-        failure.addSuppressed(new RetriesExhaustedDiagnostic());
+        failure.addSuppressed(new RetriesExhaustedDiagnostic(failedAttempts, duration));
     }
 
     private static final class RetriesExhaustedResponse implements Response {
         private static final Optional<String> TRUE = Optional.of("true");
 
         private final Response delegate;
+        private final String failedAttempts;
+        private final String durationMillis;
         private final Supplier<ListMultimap<String, String>> headers;
 
-        RetriesExhaustedResponse(Response delegate) {
+        RetriesExhaustedResponse(Response delegate, int failedAttempts, Duration duration) {
             this.delegate = delegate;
+            this.failedAttempts = Integer.toString(failedAttempts);
+            this.durationMillis = Long.toString(duration.toMillis());
             // Built only if all headers are requested; the error decoder only uses getFirstHeader.
             this.headers = Suppliers.memoize(() -> {
                 ListMultimap<String, String> combined = MultimapBuilder.treeKeys(String.CASE_INSENSITIVE_ORDER)
                         .arrayListValues()
                         .build(delegate.headers());
-                combined.put(Responses.RETRIES_EXHAUSTED, "true");
+                // Replace any values from the server, which may have exhausted its own retries.
+                combined.replaceValues(Responses.RETRIES_EXHAUSTED, List.of("true"));
+                combined.replaceValues(Responses.RETRIES_FAILED_ATTEMPTS, List.of(this.failedAttempts));
+                combined.replaceValues(Responses.RETRIES_DURATION_MILLIS, List.of(this.durationMillis));
                 return Multimaps.unmodifiableListMultimap(combined);
             });
         }
@@ -93,7 +104,16 @@ final class RetriesExhausted {
 
         @Override
         public Optional<String> getFirstHeader(String header) {
-            return Responses.RETRIES_EXHAUSTED.equalsIgnoreCase(header) ? TRUE : delegate.getFirstHeader(header);
+            if (Responses.RETRIES_EXHAUSTED.equalsIgnoreCase(header)) {
+                return TRUE;
+            }
+            if (Responses.RETRIES_FAILED_ATTEMPTS.equalsIgnoreCase(header)) {
+                return Optional.of(failedAttempts);
+            }
+            if (Responses.RETRIES_DURATION_MILLIS.equalsIgnoreCase(header)) {
+                return Optional.of(durationMillis);
+            }
+            return delegate.getFirstHeader(header);
         }
 
         @Override
@@ -114,11 +134,16 @@ final class RetriesExhausted {
 
     private static final class RetriesExhaustedDiagnostic extends RuntimeException implements SafeLoggable {
         private static final String SAFE_MESSAGE = "Dialogue retries exhausted";
-        private static final List<Arg<?>> ARGS = List.of(SafeArg.of(Responses.RETRIES_EXHAUSTED, "true"));
 
-        RetriesExhaustedDiagnostic() {
+        private final List<Arg<?>> args;
+
+        RetriesExhaustedDiagnostic(int failedAttempts, Duration duration) {
             // No stack trace: this only tags the failure it is attached to.
             super(SAFE_MESSAGE, null, false, false);
+            this.args = List.of(
+                    SafeArg.of(Responses.RETRIES_EXHAUSTED, "true"),
+                    SafeArg.of(Responses.RETRIES_FAILED_ATTEMPTS, Integer.toString(failedAttempts)),
+                    SafeArg.of(Responses.RETRIES_DURATION_MILLIS, Long.toString(duration.toMillis())));
         }
 
         @Override
@@ -128,7 +153,7 @@ final class RetriesExhausted {
 
         @Override
         public List<Arg<?>> getArgs() {
-            return ARGS;
+            return args;
         }
     }
 }

@@ -257,6 +257,9 @@ final class ExceptionDeserializingErrorDecoder {
         recordHeader("Response-Code-Details", response, args);
         // Retries were already exhausted at or below the server; servers read this to tell their own callers.
         recordHeader("Dialogue-Retries-Exhausted", response, args);
+        // Set by this client rather than the server, when it has exhausted its own retries.
+        recordHeader("Dialogue-Retries-Failed-Attempts", response, args);
+        recordHeader("Dialogue-Retries-Duration-Millis", response, args);
         return args.build();
     }
 

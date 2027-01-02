@@ -40,6 +40,8 @@ import com.palantir.dialogue.TestEndpoint;
 import com.palantir.dialogue.TestResponse;
 import com.palantir.dialogue.TestResponseQosEncoder;
 import com.palantir.dialogue.core.DialogueClientMetrics.RequestRetryCount_Result;
+import com.palantir.logsafe.SafeArg;
+import com.palantir.logsafe.SafeLoggable;
 import com.palantir.logsafe.exceptions.SafeIoException;
 import com.palantir.logsafe.exceptions.SafeRuntimeException;
 import com.palantir.tritium.metrics.registry.DefaultTaggedMetricRegistry;
@@ -369,6 +371,55 @@ public class RetryingChannelTest {
                 .as("The 503 response should be returned without retrying due to RetryHint.DO_NOT_RETRY")
                 .isSameAs(stubResponse);
         verify(channel, times(1)).execute(REQUEST);
+    }
+
+    @Test
+    public void exhausted_response_reports_failed_attempts() throws Exception {
+        // The server may have exhausted retries of its own, but the attempts we report are the ones made here.
+        when(channel.execute(any()))
+                .thenAnswer(_invocation -> Futures.immediateFuture(
+                        new TestResponse().code(429).withHeader("Dialogue-Retries-Exhausted", "true")));
+
+        Response response = retryingChannel(3).execute(REQUEST).get();
+
+        assertThat(response.headers().get("Dialogue-Retries-Exhausted")).containsExactly("true");
+        assertThat(response.getFirstHeader("Dialogue-Retries-Failed-Attempts")).hasValue("4");
+        assertThat(response.headers().get("Dialogue-Retries-Failed-Attempts")).containsExactly("4");
+        assertThat(response.getFirstHeader("Dialogue-Retries-Duration-Millis")).isPresent();
+        verify(channel, times(4)).execute(REQUEST);
+    }
+
+    @Test
+    public void exhausted_exception_reports_failed_attempts() {
+        when(channel.execute(any()))
+                .thenReturn(Futures.immediateFuture(new TestResponse().code(429)))
+                .thenAnswer(_invocation -> Futures.immediateFailedFuture(new IOException("failed")));
+
+        assertThatThrownBy(() -> retryingChannel(3).execute(REQUEST).get())
+                .cause()
+                .isInstanceOfSatisfying(
+                        IOException.class,
+                        failure -> assertThat(failure.getSuppressed())
+                                .singleElement()
+                                .isInstanceOfSatisfying(
+                                        SafeLoggable.class,
+                                        diagnostic -> assertThat(diagnostic.getArgs())
+                                                .contains(SafeArg.of("Dialogue-Retries-Failed-Attempts", "4"))
+                                                .anyMatch(arg ->
+                                                        "Dialogue-Retries-Duration-Millis".equals(arg.getName()))));
+        verify(channel, times(4)).execute(REQUEST);
+    }
+
+    private EndpointChannel retryingChannel(int maxRetries) {
+        return new RetryingChannel(
+                new DefaultTaggedMetricRegistry(),
+                channel,
+                TestEndpoint.POST,
+                "my-channel",
+                maxRetries,
+                Duration.ZERO,
+                ClientConfiguration.ServerQoS.AUTOMATIC_RETRY,
+                ClientConfiguration.RetryOnTimeout.DISABLED);
     }
 
     @Test
