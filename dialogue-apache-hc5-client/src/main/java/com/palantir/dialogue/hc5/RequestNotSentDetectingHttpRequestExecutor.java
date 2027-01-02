@@ -39,6 +39,7 @@ class RequestNotSentDetectingHttpRequestExecutor extends HttpRequestExecutor {
             HttpResponseInformationCallback informationCallback,
             HttpContext context)
             throws IOException, HttpException {
+        HttpClientConnectionAttribute.set(context, conn);
         EndpointDetails endpointDetails = conn.getEndpointDetails();
         long sentBytesBeforeRequest = endpointDetails.getSentBytesCount();
         try {
